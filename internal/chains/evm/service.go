@@ -1,0 +1,154 @@
+package evm
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math/big"
+	"strings"
+
+	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/ethclient"
+	"dogwallet/internal/infra"
+	"dogwallet/internal/model"
+)
+
+var opStackGasPriceOracle = common.HexToAddress("0x420000000000000000000000000000000000000F")
+
+type Service struct {
+	pool  *infra.RPCPool
+	cache *infra.CacheDB
+}
+
+func NewService(pool *infra.RPCPool, cache *infra.CacheDB) *Service {
+	return &Service{pool: pool, cache: cache}
+}
+
+func (s *Service) AddCustomChain(ctx context.Context, name, rpcURL, symbol, explorer string, isOPStack bool) (*model.ChainConfig, error) {
+	rpcURL = strings.TrimSpace(rpcURL)
+	if !strings.HasPrefix(rpcURL, "https://") && !strings.HasPrefix(rpcURL, "http://") {
+		return nil, errors.New("RPC URL 必须以 http:// 或 https:// 开头")
+	}
+	cli, err := ethclient.DialContext(ctx, rpcURL)
+	if err != nil {
+		return nil, fmt.Errorf("连接 RPC 失败: %w", err)
+	}
+	defer cli.Close()
+
+	cid, err := cli.ChainID(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("获取 ChainID 失败: %w", err)
+	}
+	if strings.TrimSpace(symbol) == "" {
+		symbol = "ETH"
+	}
+	cfg := model.ChainConfig{
+		ChainID:      cid.Uint64(),
+		Name:         strings.TrimSpace(name),
+		RPCURLs:      []string{rpcURL},
+		NativeSymbol: strings.ToUpper(strings.TrimSpace(symbol)),
+		Decimals:     18,
+		ExplorerURL:  strings.TrimSpace(explorer),
+		IsEIP1559:    true,
+		IsOPStack:    isOPStack,
+		IsEnabled:    true,
+	}
+	if err := s.cache.SaveChain(cfg); err != nil {
+		return nil, err
+	}
+	s.pool.RegisterEndpoints(fmt.Sprintf("evm_%d", cfg.ChainID), cfg.RPCURLs)
+	return &cfg, nil
+}
+
+func EstimateOPStackL1Fee(ctx context.Context, cli *ethclient.Client, rlpTx []byte) (*big.Int, error) {
+	// getL1Fee(bytes) selector: 0x49948e0e
+	selector := common.FromHex("0x49948e0e")
+	offset := common.LeftPadBytes(big.NewInt(32).Bytes(), 32)
+	length := common.LeftPadBytes(big.NewInt(int64(len(rlpTx))).Bytes(), 32)
+	paddedLen := ((len(rlpTx) + 31) / 32) * 32
+	paddedData := make([]byte, paddedLen)
+	copy(paddedData, rlpTx)
+
+	callData := make([]byte, 0, 4+64+paddedLen)
+	callData = append(callData, selector...)
+	callData = append(callData, offset...)
+	callData = append(callData, length...)
+	callData = append(callData, paddedData...)
+
+	out, err := cli.CallContract(ctx, ethereum.CallMsg{To: &opStackGasPriceOracle, Data: callData}, nil)
+	if err != nil || len(out) < 32 {
+		return big.NewInt(0), err
+	}
+	return new(big.Int).SetBytes(out[:32]), nil
+}
+
+func (s *Service) SignAndSendETH(
+	ctx context.Context,
+	chainID uint64,
+	privHex, toHex string,
+	amountWei, tipCap, feeCap *big.Int,
+	data []byte,
+) (string, error) {
+	if !common.IsHexAddress(toHex) {
+		return "", errors.New("无效的收款地址")
+	}
+	privBytes, err := hex.DecodeString(strings.TrimPrefix(privHex, "0x"))
+	if err != nil {
+		return "", err
+	}
+	defer clear(privBytes)
+
+	ecdsaKey, err := crypto.ToECDSA(privBytes)
+	if err != nil {
+		return "", err
+	}
+	fromAddr := crypto.PubkeyToAddress(ecdsaKey.PublicKey)
+	toAddr := common.HexToAddress(toHex)
+
+	var txHash string
+	err = s.pool.Execute(fmt.Sprintf("evm_%d", chainID), func(rpcURL string) error {
+		cli, err := ethclient.DialContext(ctx, rpcURL)
+		if err != nil {
+			return err
+		}
+		defer cli.Close()
+
+		nonce, err := cli.PendingNonceAt(ctx, fromAddr)
+		if err != nil {
+			return err
+		}
+		gasLimit := uint64(21000)
+		if len(data) > 0 {
+			est, estErr := cli.EstimateGas(ctx, ethereum.CallMsg{From: fromAddr, To: &toAddr, Value: amountWei, Data: data})
+			if estErr != nil {
+				return estErr
+			}
+			gasLimit = est * 115 / 100
+		}
+
+		tx := types.NewTx(&types.DynamicFeeTx{
+			ChainID:   new(big.Int).SetUint64(chainID),
+			Nonce:     nonce,
+			GasTipCap: tipCap,
+			GasFeeCap: feeCap,
+			Gas:       gasLimit,
+			To:        &toAddr,
+			Value:     amountWei,
+			Data:      data,
+		})
+		signedTx, err := types.SignTx(tx, types.LatestSignerForChainID(new(big.Int).SetUint64(chainID)), ecdsaKey)
+		if err != nil {
+			return err
+		}
+		if err := cli.SendTransaction(ctx, signedTx); err != nil {
+			return err
+		}
+		txHash = signedTx.Hash().Hex()
+		return nil
+	})
+	return txHash, err
+}

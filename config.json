@@ -1,0 +1,84 @@
+{
+  "app": {
+    "data_dir": "~/.dogwallet-native",
+    "window_title": "DogWallet",
+    "window_width": 460,
+    "window_height": 760
+  },
+  "ui": {
+    "theme": "forest_neon",
+    "language": "zh-CN",
+    "auto_lock_minutes": 5,
+    "hide_balance": false,
+    "market_refresh_seconds": 60
+  },
+  "walletconnect": {
+    "project_id": "dogwallet-default-project-id",
+    "relay_url": "wss://relay.walletconnect.com"
+  },
+  "networks": {
+    "solana_rpcs": [
+      "https://api.mainnet-beta.solana.com",
+      "https://solana.publicnode.com"
+    ],
+    "btc_mempool_apis": [
+      "https://mempool.space/api",
+      "https://blockstream.info/api"
+    ],
+    "evm_chains": [
+      {
+        "chain_id": 1,
+        "name": "Ethereum Mainnet",
+        "rpc_urls": [
+          "https://eth.llamarpc.com",
+          "https://rpc.ankr.com/eth",
+          "https://ethereum-rpc.publicnode.com"
+        ],
+        "native_symbol": "ETH",
+        "decimals": 18,
+        "explorer_url": "https://etherscan.io",
+        "is_eip1559": true,
+        "is_op_stack": false,
+        "is_builtin": true,
+        "is_enabled": true
+      },
+      {
+        "chain_id": 8453,
+        "name": "Base Mainnet",
+        "rpc_urls": [
+          "https://mainnet.base.org",
+          "https://base-rpc.publicnode.com"
+        ],
+        "native_symbol": "ETH",
+        "decimals": 18,
+        "explorer_url": "https://basescan.org",
+        "is_eip1559": true,
+        "is_op_stack": true,
+        "is_builtin": true,
+        "is_enabled": true
+      },
+      {
+        "chain_id": 42161,
+        "name": "Arbitrum One",
+        "rpc_urls": [
+          "https://arb1.arbitrum.io/rpc",
+          "https://arbitrum-one-rpc.publicnode.com"
+        ],
+        "native_symbol": "ETH",
+        "decimals": 18,
+        "explorer_url": "https://arbiscan.io",
+        "is_eip1559": true,
+        "is_op_stack": false,
+        "is_builtin": true,
+        "is_enabled": true
+      }
+    ]
+  },
+  "services": {
+    "coingecko_base_url": "https://api.coingecko.com/api/v3",
+    "price_timeout_seconds": 10,
+    "spot_price_cache_ttl_seconds": 60,
+    "chart_cache_ttl_seconds": 300,
+    "tx_tracker_interval_seconds": 6
+  }
+}
