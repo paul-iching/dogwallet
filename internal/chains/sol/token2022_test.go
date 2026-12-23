@@ -48,4 +48,29 @@ func TestParseToken2022MintTLVAndATA(t *testing.T) {
 	if !classic.Equals(std) {
 		t.Fatalf("classic ATA should match solana-go helper: %s vs %s", classic, std)
 	}
+
+	olderBps, olderMax, ok := parseToken2022FeeAtEpoch(buf, 99)
+	if !ok || olderBps != 0 || olderMax != 0 {
+		t.Fatalf("epoch 未切换时应使用 older 费率: ok=%v bps=%d max=%d", ok, olderBps, olderMax)
+	}
+	newerBps, newerMax, ok := parseToken2022FeeAtEpoch(buf, 100)
+	if !ok || newerBps != 150 || newerMax != 5_000_000 {
+		t.Fatalf("epoch 切换后应使用 newer 费率: ok=%v bps=%d max=%d", ok, newerBps, newerMax)
+	}
+}
+
+func TestMintDecimalsAndInit(t *testing.T) {
+	raw := make([]byte, 82)
+	raw[44] = 6
+	raw[45] = 1
+	if err := mintDecimalsAndInit(raw, 6); err != nil {
+		t.Fatalf("合法 mint: %v", err)
+	}
+	if err := mintDecimalsAndInit(raw, 9); err == nil {
+		t.Fatal("期望拦截精度不匹配")
+	}
+	raw[45] = 0
+	if err := mintDecimalsAndInit(raw, 6); err == nil {
+		t.Fatal("期望拦截未初始化 mint")
+	}
 }

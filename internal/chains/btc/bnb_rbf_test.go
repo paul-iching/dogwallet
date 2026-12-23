@@ -65,3 +65,47 @@ func TestBuildSignAndRBFReplaceP2WPKH(t *testing.T) {
 		t.Fatalf("CancelP2WPKH 失败: %+v, err=%v", cancelRes, err)
 	}
 }
+
+func TestSelectCoinsBnBRejectsDuplicateAndOverflow(t *testing.T) {
+	dup := []UTXO{
+		{TxID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Vout: 0, ValueSats: 80_000},
+		{TxID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Vout: 0, ValueSats: 80_000},
+	}
+	if _, err := SelectCoinsBnB(dup, 50_000, 1); err == nil {
+		t.Fatal("期望拦截重复 UTXO")
+	}
+	huge := []UTXO{{TxID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Vout: 0, ValueSats: maxSats + 1}}
+	if _, err := SelectCoinsBnB(huge, 50_000, 1); err == nil {
+		t.Fatal("期望拦截超额输入")
+	}
+}
+
+func TestBuildAndSignP2WPKHRejectsUncompressedWIF(t *testing.T) {
+	privBytes, _ := hex.DecodeString("1111111111111111111111111111111111111111111111111111111111111111")
+	privKey, _ := btcec.PrivKeyFromBytes(privBytes)
+	wif, err := btcutil.NewWIF(privKey, &chaincfg.MainNetParams, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel := &CoinSelectionResult{
+		Selected:   []UTXO{{TxID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Vout: 0, ValueSats: 200_000}},
+		TotalInput: 200_000,
+		FeeSats:    1_500,
+		ChangeSats: 98_500,
+	}
+	if _, err := BuildAndSignP2WPKH(wif.String(), "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", 100_000, sel); err == nil {
+		t.Fatal("期望拦截未压缩 WIF")
+	}
+}
+
+func TestOutputScriptRejectsRawPubKey(t *testing.T) {
+	privBytes, _ := hex.DecodeString("1111111111111111111111111111111111111111111111111111111111111111")
+	priv, _ := btcec.PrivKeyFromBytes(privBytes)
+	raw, err := btcutil.NewAddressPubKey(priv.PubKey().SerializeCompressed(), &chaincfg.MainNetParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := outputScript(raw.String()); err == nil {
+		t.Fatal("期望拦截原始公钥脚本")
+	}
+}

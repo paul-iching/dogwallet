@@ -6,15 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/url"
 	"strings"
+	"unicode"
 
+	"dogwallet/internal/infra"
+	"dogwallet/internal/model"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
-	"dogwallet/internal/infra"
-	"dogwallet/internal/model"
 )
 
 var opStackGasPriceOracle = common.HexToAddress("0x420000000000000000000000000000000000000F")
@@ -28,10 +30,33 @@ func NewService(pool *infra.RPCPool, cache *infra.CacheDB) *Service {
 	return &Service{pool: pool, cache: cache}
 }
 
+func validateHTTPSRPCURL(rpcURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rpcURL))
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return errors.New("请使用有效的 HTTPS RPC 地址")
+	}
+	return nil
+}
+
+func validateETHSendInputs(chainID uint64, toHex string, amountWei *big.Int, data []byte) error {
+	if amountWei == nil || amountWei.Sign() < 0 || (len(data) == 0 && amountWei.Sign() == 0) || amountWei.BitLen() > 256 {
+		return errors.New("无效转账金额")
+	}
+	if chainID == 0 || !common.IsHexAddress(toHex) || common.HexToAddress(toHex) == (common.Address{}) {
+		return errors.New("无效的收款地址")
+	}
+	return nil
+}
+
 func (s *Service) AddCustomChain(ctx context.Context, name, rpcURL, symbol, explorer string, isOPStack bool) (*model.ChainConfig, error) {
 	rpcURL = strings.TrimSpace(rpcURL)
-	if !strings.HasPrefix(rpcURL, "https://") && !strings.HasPrefix(rpcURL, "http://") {
-		return nil, errors.New("RPC URL 必须以 http:// 或 https:// 开头")
+	if err := validateHTTPSRPCURL(rpcURL); err != nil {
+		return nil, err
+	}
+	name = strings.TrimSpace(name)
+	symbol = strings.TrimSpace(symbol)
+	if name == "" || len([]rune(name)) > 40 || strings.IndexFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 || len(symbol) > 16 || strings.IndexFunc(symbol, func(r rune) bool { return r > 127 || !unicode.IsLetter(r) && !unicode.IsDigit(r) }) >= 0 {
+		return nil, errors.New("网络名称或币种符号无效")
 	}
 	cli, err := ethclient.DialContext(ctx, rpcURL)
 	if err != nil {
@@ -43,7 +68,10 @@ func (s *Service) AddCustomChain(ctx context.Context, name, rpcURL, symbol, expl
 	if err != nil {
 		return nil, fmt.Errorf("获取 ChainID 失败: %w", err)
 	}
-	if strings.TrimSpace(symbol) == "" {
+	if cid == nil || !cid.IsInt64() || cid.Sign() <= 0 {
+		return nil, errors.New("无效的网络 ID")
+	}
+	if symbol == "" {
 		symbol = "ETH"
 	}
 	cfg := model.ChainConfig{
@@ -93,8 +121,11 @@ func (s *Service) SignAndSendETH(
 	amountWei, tipCap, feeCap *big.Int,
 	data []byte,
 ) (string, error) {
-	if !common.IsHexAddress(toHex) {
-		return "", errors.New("无效的收款地址")
+	if err := validateETHSendInputs(chainID, toHex, amountWei, data); err != nil {
+		return "", err
+	}
+	if tipCap == nil || feeCap == nil || tipCap.Sign() < 0 || feeCap.Cmp(tipCap) < 0 || feeCap.BitLen() > 256 {
+		return "", errors.New("无效 Gas 费率")
 	}
 	privBytes, err := hex.DecodeString(strings.TrimPrefix(privHex, "0x"))
 	if err != nil {
@@ -108,15 +139,6 @@ func (s *Service) SignAndSendETH(
 	}
 	fromAddr := crypto.PubkeyToAddress(ecdsaKey.PublicKey)
 	toAddr := common.HexToAddress(toHex)
-	if amountWei == nil {
-		amountWei = big.NewInt(0)
-	}
-	if amountWei.Sign() < 0 {
-		return "", errors.New("转账数量不能为负")
-	}
-	if amountWei.Sign() == 0 && len(data) == 0 {
-		return "", errors.New("转账数量必须大于 0")
-	}
 
 	var (
 		signedTx *types.Transaction
@@ -130,6 +152,13 @@ func (s *Service) SignAndSendETH(
 			}
 			defer cli.Close()
 
+			actualID, err := cli.ChainID(ctx)
+			if err != nil {
+				return err
+			}
+			if actualID == nil || actualID.Cmp(new(big.Int).SetUint64(chainID)) != 0 {
+				return errors.New("RPC ChainID 不匹配")
+			}
 			nonce, err := cli.PendingNonceAt(ctx, fromAddr)
 			if err != nil {
 				return err
@@ -139,6 +168,9 @@ func (s *Service) SignAndSendETH(
 				est, estErr := cli.EstimateGas(ctx, ethereum.CallMsg{From: fromAddr, To: &toAddr, Value: amountWei, Data: data})
 				if estErr != nil {
 					return estErr
+				}
+				if est < 21000 || est > 100000000 {
+					return errors.New("Gas 估算超出范围")
 				}
 				gasLimit = est * 115 / 100
 			}
@@ -183,10 +215,10 @@ func (s *Service) SignAndSendERC20(
 	amount *big.Int,
 	tipCap, feeCap *big.Int,
 ) (string, error) {
-	if !common.IsHexAddress(tokenHex) || !common.IsHexAddress(toHex) {
+	if !common.IsHexAddress(tokenHex) || !common.IsHexAddress(toHex) || common.HexToAddress(tokenHex) == (common.Address{}) || common.HexToAddress(toHex) == (common.Address{}) {
 		return "", errors.New("无效的代币或收款地址")
 	}
-	if amount == nil || amount.Sign() <= 0 {
+	if amount == nil || amount.Sign() <= 0 || amount.BitLen() > 256 {
 		return "", errors.New("转账数量必须大于 0")
 	}
 	to := common.HexToAddress(toHex)

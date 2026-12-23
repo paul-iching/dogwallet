@@ -37,7 +37,7 @@ func newSimTestEnv(t *testing.T) *simTestEnv {
 
 	return &simTestEnv{
 		backend: backend, client: cli,
-		privHex: hex.EncodeToString(crypto.FromECDSA(privKey)),
+		privHex:    hex.EncodeToString(crypto.FromECDSA(privKey)),
 		senderAddr: senderAddr, recipient: recipientAddr, chainID: chainID,
 	}
 }
@@ -84,4 +84,29 @@ func TestSpeedUpAndCancel_Integration(t *testing.T) {
 	if _, err := SpeedUpTransaction(ctx, env.client, env.privHex, cancelRes.NewTxHash); err == nil || !strings.Contains(err.Error(), "已上链确认") {
 		t.Fatalf("期望拦截已确认交易: %v", err)
 	}
+}
+
+func TestSpeedUpRejectsWrongSignerAndChain(t *testing.T) {
+	env := newSimTestEnv(t)
+	ctx := context.Background()
+	origHash := env.sendPendingETH(t, 0, big.NewInt(1e18), big.NewInt(1e9), big.NewInt(20e9))
+
+	other, _ := crypto.HexToECDSA("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	if _, err := SpeedUpTransaction(ctx, env.client, hex.EncodeToString(crypto.FromECDSA(other)), origHash.Hex()); err == nil {
+		t.Fatal("期望拦截非原发送者")
+	}
+
+	wrapped := mismatchChainClient{ethTxClient: env.client, id: big.NewInt(1)}
+	if _, err := SpeedUpTransaction(ctx, wrapped, env.privHex, origHash.Hex()); err == nil {
+		t.Fatal("期望拦截网络 ID 不匹配")
+	}
+}
+
+type mismatchChainClient struct {
+	ethTxClient
+	id *big.Int
+}
+
+func (m mismatchChainClient) ChainID(context.Context) (*big.Int, error) {
+	return m.id, nil
 }
