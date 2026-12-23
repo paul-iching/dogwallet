@@ -101,6 +101,7 @@ type WalletApp struct {
 	TotalUSD              float64
 	ChartSymbol           string
 	LastActivity          atomic.Int64
+	silentRender          atomic.Bool
 	GlobalToast           string
 	UnlockPwd             string
 	ReceiveChain          string
@@ -178,6 +179,15 @@ func NewWalletApp(d AppDeps) *WalletApp {
 
 func (a *WalletApp) OnWCProposal(ev wc.ProposalEvent) {
 	a.mu.Lock()
+	busy := busyForWalletConnect(a.Unlocked, a.Page, a.WCState.PendingProposal != nil, a.WCState.PendingSignReq != nil)
+	a.mu.Unlock()
+	if busy {
+		if a.wcClient != nil {
+			_ = a.wcClient.RejectSessionRequest(ev.PairingTopic, ev.ID, "Wallet busy or locked")
+		}
+		return
+	}
+	a.mu.Lock()
 	ec := ev
 	a.WCState.PendingProposal = &ec
 	a.mu.Unlock()
@@ -185,6 +195,15 @@ func (a *WalletApp) OnWCProposal(ev wc.ProposalEvent) {
 }
 
 func (a *WalletApp) OnWCSignRequest(ev wc.SignRequestEvent) {
+	a.mu.Lock()
+	busy := busyForWalletConnect(a.Unlocked, a.Page, a.WCState.PendingProposal != nil, a.WCState.PendingSignReq != nil)
+	a.mu.Unlock()
+	if busy {
+		if a.wcClient != nil {
+			_ = a.wcClient.RejectSessionRequest(ev.SessionTopic, ev.RequestID, "Wallet busy or locked")
+		}
+		return
+	}
 	a.mu.Lock()
 	ec := ev
 	a.WCState.PendingSignReq = &ec
@@ -194,6 +213,12 @@ func (a *WalletApp) OnWCSignRequest(ev wc.SignRequestEvent) {
 }
 
 func (a *WalletApp) OnTxStatusUpdated(ev infra.TxUpdateEvent) {
+	a.mu.Lock()
+	unlocked := a.Unlocked
+	a.mu.Unlock()
+	if !unlocked {
+		return
+	}
 	a.HistoryView.OnTransactionStatusUpdated(ev)
 	a.mu.Lock()
 	a.GlobalToast = ev.Message
@@ -202,6 +227,7 @@ func (a *WalletApp) OnTxStatusUpdated(ev infra.TxUpdateEvent) {
 }
 
 func (a *WalletApp) triggerRender() {
+	a.silentRender.Store(true)
 	if a.requestRenderFn != nil {
 		a.requestRenderFn()
 	}
@@ -209,12 +235,14 @@ func (a *WalletApp) triggerRender() {
 
 func (a *WalletApp) autoLockWatcher() {
 	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
 	for range ticker.C {
 		a.mu.Lock()
 		unlocked := a.Unlocked
+		page := a.Page
 		lockMins := a.Prefs.AutoLockMinutes
 		a.mu.Unlock()
-		if unlocked && lockMins > 0 && time.Now().Unix()-a.LastActivity.Load() >= int64(lockMins*60) {
+		if IdleShouldLock(unlocked, page, a.LastActivity.Load(), int64(lockMins), time.Now().Unix()) {
 			a.Lock()
 		}
 	}
@@ -241,7 +269,9 @@ func (a *WalletApp) marketDataLoop() {
 		a.triggerRender()
 	}
 	refresh()
-	for range time.NewTicker(a.marketRefreshInterval).C {
+	ticker := time.NewTicker(a.marketRefreshInterval)
+	defer ticker.Stop()
+	for range ticker.C {
 		refresh()
 	}
 }
@@ -297,17 +327,22 @@ func (a *WalletApp) refreshBalancesAsync(acc model.AccountMeta) {
 func (a *WalletApp) Lock() {
 	a.mu.Lock()
 	a.Unlocked = false
-	a.UnlockPwd = ""
-	a.TotalUSD = 0
-	a.SecurityState = pages.SecurityPageState{}
-	a.SendState.PasswordInput = ""
-	a.WCState.SignPassword = ""
+	a.clearSensitiveLocked()
 	a.Page = "unlock"
+	if a.vaultMgr != nil && !a.vaultMgr.HasWallet() {
+		a.Page = "welcome"
+	}
 	a.mu.Unlock()
 	a.triggerRender()
 }
 
 func (a *WalletApp) loadAccountDataLocked(acc model.AccountMeta) {
+	a.preflight = nil
+	a.SendState = SendFormState{Chain: "ETH", AssetSymbol: "NATIVE", GasTier: "standard", FeeRateSatVB: "20"}
+	a.SecurityState = pages.SecurityPageState{}
+	a.WCState.SignPassword = ""
+	a.WCState.URIInput = ""
+	a.clearAccountInputsLocked()
 	a.ActiveAccount = acc
 	a.NativeBal = make(map[string]float64)
 	if records, err := a.cacheDB.ListTransactionsByAccount(acc.ID, 50, 0); err == nil {
@@ -319,7 +354,7 @@ func (a *WalletApp) loadAccountDataLocked(acc model.AccountMeta) {
 			}
 			items = append(items, pages.HistoryTxItem{
 				Hash: r.Hash, Chain: r.Chain, ChainID: r.ChainID, Direction: r.Direction,
-				ToAddress: r.ToAddress, AmountDisplay: r.AmountDisplay, FeeDisplay: r.FeeDisplay,
+				FromAddress: r.FromAddress, ToAddress: r.ToAddress, AmountDisplay: r.AmountDisplay, FeeDisplay: r.FeeDisplay,
 				Status: pages.TxStatus(r.Status), Timestamp: r.CreatedAt, Nonce: r.Nonce,
 				RawTxHex: r.RawTxHex, PrevInputs: prevIns, CanRBF: r.CanRBF,
 			})
@@ -334,7 +369,9 @@ func (a *WalletApp) loadAccountDataLocked(acc model.AccountMeta) {
 }
 
 func (a *WalletApp) Render(ctx *ui.Context) {
-	a.LastActivity.Store(time.Now().Unix())
+	if !a.silentRender.Swap(false) {
+		a.noteUserActivity()
+	}
 	pal := a.themeMgr.Current()
 	components.ApplyTheme(ctx, components.ThemeConfig{
 		Background: pal.Background, Surface: pal.Surface, SurfaceAlt: pal.SurfaceAlt, Border: pal.Border,
@@ -374,6 +411,7 @@ func (a *WalletApp) Render(ctx *ui.Context) {
 			a.Accounts = a.vaultMgr.GetAccounts()
 			a.Unlocked = true
 			a.loadAccountDataLocked(acc)
+			a.rememberAccountLocked(acc.ID)
 			a.Page = "dashboard"
 			a.mu.Unlock()
 		}, func() { a.setPage("welcome") })
@@ -383,6 +421,7 @@ func (a *WalletApp) Render(ctx *ui.Context) {
 			a.Accounts = a.vaultMgr.GetAccounts()
 			a.Unlocked = true
 			a.loadAccountDataLocked(acc)
+			a.rememberAccountLocked(acc.ID)
 			a.Page = "dashboard"
 			a.mu.Unlock()
 		}, func() { a.setPage("welcome") })
@@ -403,7 +442,9 @@ func (a *WalletApp) Render(ctx *ui.Context) {
 				a.GlobalToast = ""
 				a.Accounts = a.vaultMgr.GetAccounts()
 				if len(a.Accounts) > 0 {
-					a.loadAccountDataLocked(a.Accounts[0])
+					acc := a.lastAccountLocked()
+					a.loadAccountDataLocked(acc)
+					a.rememberAccountLocked(acc.ID)
 				}
 				a.Unlocked = true
 				a.Page = "dashboard"
@@ -416,7 +457,8 @@ func (a *WalletApp) Render(ctx *ui.Context) {
 			if len(recent) >= 8 {
 				break
 			}
-			recent = append(recent, fmt.Sprintf("%s %s %s", tx.Chain, tx.Status, tx.AmountDisplay))
+			amt := MaskDisplay(tx.AmountDisplay, hideBal)
+			recent = append(recent, fmt.Sprintf("%s %s %s", tx.Chain, tx.Status, amt))
 		}
 		pages.RenderDashboardPage(
 			ctx, a.loc, accounts, activeAcc, totalUSD, hideBal, a.dashTab,
@@ -456,7 +498,7 @@ func (a *WalletApp) Render(ctx *ui.Context) {
 	case "receive":
 		pages.RenderReceivePage(ctx, activeAcc, a.ReceiveChain, func(ch string) { a.ReceiveChain = ch }, func() { a.setPage("dashboard") })
 	case "history":
-		a.HistoryView.Render(ctx, activeAcc, a.setPage)
+		a.HistoryView.Render(ctx, activeAcc, hideBal, a.setPage)
 	case "contacts":
 		a.renderContactsPage(ctx)
 	case "wc":
@@ -468,17 +510,15 @@ func (a *WalletApp) Render(ctx *ui.Context) {
 	case "settings":
 		pages.RenderSettingsPage(ctx, a.cacheDB, a.themeMgr, a.loc, &a.Prefs, a.setPage)
 	case "accounts":
-		pages.RenderAccountsPage(ctx, accounts, activeAcc, &a.accountQuery, func(target model.AccountMeta) {
-			a.mu.Lock()
-			a.loadAccountDataLocked(target)
-			a.Page = "dashboard"
-			a.mu.Unlock()
+		pages.RenderAccountsPage(ctx, a.loc, accounts, activeAcc, &a.accountQuery, func(target model.AccountMeta) {
+			a.switchAccount(target.ID)
 		}, func() { a.setPage("add-account") }, func() { a.setPage("dashboard") })
 	case "add-account":
-		pages.RenderAddAccountPage(ctx, &a.addAccount, a.vaultMgr, func(acc model.AccountMeta) {
+		pages.RenderAddAccountPage(ctx, a.loc, &a.addAccount, a.vaultMgr, func(acc model.AccountMeta) {
 			a.mu.Lock()
 			a.Accounts = a.vaultMgr.GetAccounts()
 			a.loadAccountDataLocked(acc)
+			a.rememberAccountLocked(acc.ID)
 			a.Page = "dashboard"
 			a.mu.Unlock()
 		}, func() { a.setPage("accounts") })
@@ -490,6 +530,20 @@ func (a *WalletApp) Render(ctx *ui.Context) {
 
 func (a *WalletApp) setPage(p string) {
 	a.mu.Lock()
+	a.noteUserActivity()
+	if a.Page == "create" && p != "create" {
+		a.CreateState = pages.CreateWalletState{}
+	}
+	if (a.Page == "import" || a.Page == "add-account") && p != "import" && p != "add-account" {
+		a.clearAccountInputsLocked()
+	}
+	if a.Page == "security" && p != "security" {
+		a.SecurityState = pages.SecurityPageState{}
+	}
+	if a.Page == "send" && p != "send" && !a.SendState.Submitting {
+		a.SendState.PasswordInput = ""
+		a.preflight = nil
+	}
 	a.GlobalToast = ""
 	a.Page = p
 	a.mu.Unlock()
@@ -552,9 +606,18 @@ func (a *WalletApp) renderNetworksPage(ctx *ui.Context) {
 func (a *WalletApp) renderSendPage(ctx *ui.Context, acc model.AccountMeta) {
 	components.Container(ctx, func() {
 		components.Row(ctx, func() {
-			components.Button(ctx, "←", func() { a.setPage("dashboard") })
+			components.Button(ctx, "←", func() {
+				if a.SendState.Submitting {
+					return
+				}
+				a.setPage("dashboard")
+			})
 			components.Title(ctx, a.loc.T("nav.send"))
 		})
+		if a.SendState.Submitting {
+			components.Text(ctx, "正在处理交易… 请等待广播结果，避免重复付款。")
+			return
+		}
 		components.Row(ctx, func() {
 			for _, ch := range []string{"ETH", "BTC", "SOL"} {
 				c := ch
@@ -604,51 +667,81 @@ func (a *WalletApp) renderSendPage(ctx *ui.Context, acc model.AccountMeta) {
 }
 
 func (a *WalletApp) runPreflight(acc model.AccountMeta) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	toAddr := strings.TrimSpace(a.SendState.RecipientInput)
+	amtStr := strings.TrimSpace(a.SendState.AmountInput)
+	if acc.Type == model.AccountWatchOnly {
+		a.SendState.ErrorMsg = "观察钱包为只读模式，无法发起转账"
+		return
+	}
+	if toAddr == "" || amtStr == "" {
+		a.SendState.ErrorMsg = "请填写收款地址和转账数量"
+		return
+	}
+	a.SendState.ErrorMsg = ""
 	a.preflight = &Preflight{
 		Chain: a.SendState.Chain, ChainID: a.ActiveChainID, FromAccountID: acc.ID,
-		ToAddress: a.SendState.RecipientInput, Contract: a.SendState.TokenContract,
-		Amount: a.SendState.AmountInput, FeeSummary: "链上预演通过（本地草稿）",
+		ToAddress: toAddr, Contract: a.SendState.TokenContract,
+		Amount: amtStr, FeeSummary: "链上预演通过（本地草稿）",
 		ExpiresAt: time.Now().Add(PreflightTTL), CreatedAt: time.Now(),
 	}
 }
 
 func (a *WalletApp) executeSendAsync(acc model.AccountMeta) {
-	if a.SendState.Submitting {
+	a.mu.Lock()
+	if a.SendState.Submitting || !a.Unlocked || acc.Type == model.AccountWatchOnly || acc.ID != a.ActiveAccount.ID {
+		if acc.Type == model.AccountWatchOnly {
+			a.SendState.ErrorMsg = "观察钱包为只读模式，无法发起转账"
+		}
+		a.mu.Unlock()
 		return
 	}
-	pwd := a.SendState.PasswordInput
-	a.SendState.PasswordInput = ""
-	a.SendState.Submitting = true
 	chain := a.SendState.Chain
 	toAddr := strings.TrimSpace(a.SendState.RecipientInput)
 	amtStr := strings.TrimSpace(a.SendState.AmountInput)
+	token := a.SendState.TokenContract
+	if a.preflight == nil || !a.preflight.Valid(time.Now(), acc, chain, a.ActiveChainID, toAddr, amtStr, token) {
+		a.SendState.PasswordInput = ""
+		a.SendState.ErrorMsg = "请先完成 45 秒有效期内的交易预演"
+		a.mu.Unlock()
+		return
+	}
+	pwd := a.SendState.PasswordInput
+	tokenDecimals := a.SendState.TokenDecimals
+	a.SendState.PasswordInput = ""
+	a.SendState.Submitting = true
+	a.SendState.ErrorMsg = ""
+	chainID := a.ActiveChainID
+	a.mu.Unlock()
 
 	go func() {
+		persisted := false
+		var sendErr error
 		defer func() {
+			a.mu.Lock()
 			a.SendState.Submitting = false
+			if persisted && sendErr != nil {
+				a.GlobalToast = "广播结果未知。请先核对交易哈希，避免重复付款。"
+				a.Page = "history"
+				a.preflight = nil
+			} else if sendErr != nil {
+				a.SendState.ErrorMsg = sendErr.Error()
+			}
+			a.mu.Unlock()
 			a.triggerRender()
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 
-		if a.preflight == nil || !a.preflight.Valid(time.Now(), acc, chain, a.ActiveChainID, toAddr, amtStr, a.SendState.TokenContract) {
-			a.SendState.ErrorMsg = "请先完成 45 秒有效期内的交易预演"
-			return
-		}
-
-		fromAddr := acc.Addresses.ETH
-		if chain == "BTC" {
-			fromAddr = acc.ActiveBTCAddress()
-		} else if chain == "SOL" {
-			fromAddr = acc.Addresses.SOL
-		}
+		fromAddr := SenderAddress(acc, chain)
 		var txHash string
-		err := a.vaultMgr.WithAddressSecret(acc.ID, chain, pwd, fromAddr, func(secret []byte) error {
+		sendErr = a.vaultMgr.WithAddressSecret(acc.ID, chain, pwd, fromAddr, func(secret []byte) error {
 			switch chain {
 			case "ETH":
 				dec := uint8(18)
-				if a.SendState.TokenContract != "" {
-					dec = a.SendState.TokenDecimals
+				if token != "" {
+					dec = tokenDecimals
 					if dec == 0 {
 						dec = 18
 					}
@@ -658,18 +751,19 @@ func (a *WalletApp) executeSendAsync(acc model.AccountMeta) {
 					return e
 				}
 				localHash := "pending-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-				if persistErr := a.persistPending(acc, chain, a.ActiveChainID, toAddr, amtStr, localHash); persistErr != nil {
+				if persistErr := a.persistPending(acc, chain, chainID, toAddr, amtStr, localHash); persistErr != nil {
 					return persistErr
 				}
+				persisted = true
 				var h string
-				var sendErr error
-				if a.SendState.TokenContract != "" {
-					h, sendErr = a.evmSvc.SignAndSendERC20(ctx, a.ActiveChainID, string(secret), a.SendState.TokenContract, toAddr, valWei, big.NewInt(1.5e9), big.NewInt(25e9))
+				var broadcastErr error
+				if token != "" {
+					h, broadcastErr = a.evmSvc.SignAndSendERC20(ctx, chainID, string(secret), token, toAddr, valWei, big.NewInt(1.5e9), big.NewInt(25e9))
 				} else {
-					h, sendErr = a.evmSvc.SignAndSendETH(ctx, a.ActiveChainID, string(secret), toAddr, valWei, big.NewInt(1.5e9), big.NewInt(25e9), nil)
+					h, broadcastErr = a.evmSvc.SignAndSendETH(ctx, chainID, string(secret), toAddr, valWei, big.NewInt(1.5e9), big.NewInt(25e9), nil)
 				}
-				if sendErr != nil {
-					return sendErr
+				if broadcastErr != nil {
+					return broadcastErr
 				}
 				txHash = h
 			case "BTC":
@@ -695,6 +789,7 @@ func (a *WalletApp) executeSendAsync(acc model.AccountMeta) {
 				if persistErr := a.persistPending(acc, chain, 0, toAddr, amtStr, localHash); persistErr != nil {
 					return persistErr
 				}
+				persisted = true
 				h, e := a.btcCli.BroadcastTx(ctx, rawHex)
 				if e != nil {
 					return e
@@ -702,8 +797,8 @@ func (a *WalletApp) executeSendAsync(acc model.AccountMeta) {
 				txHash = h
 			case "SOL":
 				dec := uint8(9)
-				if a.SendState.TokenContract != "" {
-					dec = a.SendState.TokenDecimals
+				if token != "" {
+					dec = tokenDecimals
 					if dec == 0 {
 						dec = 9
 					}
@@ -716,27 +811,28 @@ func (a *WalletApp) executeSendAsync(acc model.AccountMeta) {
 				if persistErr := a.persistPending(acc, chain, 0, toAddr, amtStr, localHash); persistErr != nil {
 					return persistErr
 				}
+				persisted = true
 				var h string
-				var sendErr error
-				if a.SendState.TokenContract != "" {
-					h, _, sendErr = a.solSvc.TransferSPLOrToken2022(ctx, string(secret), a.SendState.TokenContract, toAddr, amt.Uint64(), dec)
+				var broadcastErr error
+				if token != "" {
+					h, _, broadcastErr = a.solSvc.TransferSPLOrToken2022(ctx, string(secret), token, toAddr, amt.Uint64(), dec)
 				} else {
-					h, sendErr = a.solSvc.TransferNativeSOL(ctx, string(secret), toAddr, amt.Uint64(), 5000)
+					h, broadcastErr = a.solSvc.TransferNativeSOL(ctx, string(secret), toAddr, amt.Uint64(), 5000)
 				}
-				if sendErr != nil {
-					return sendErr
+				if broadcastErr != nil {
+					return broadcastErr
 				}
 				txHash = h
 			}
 			return nil
 		})
-		if err != nil {
-			a.SendState.ErrorMsg = err.Error()
+		if sendErr != nil {
 			return
 		}
 		a.mu.Lock()
 		a.GlobalToast = fmt.Sprintf("%s 交易已广播: %s", chain, txHash)
 		a.Page = "history"
+		a.preflight = nil
 		a.mu.Unlock()
 	}()
 }
@@ -744,7 +840,7 @@ func (a *WalletApp) executeSendAsync(acc model.AccountMeta) {
 func (a *WalletApp) persistPending(acc model.AccountMeta, chain string, chainID uint64, to, amount, hash string) error {
 	return a.cacheDB.UpsertTransaction(infra.TransactionRecord{
 		Hash: hash, AccountID: acc.ID, Chain: chain, ChainID: chainID, Direction: "out",
-		FromAddress: acc.Addresses.ETH, ToAddress: to, AmountDisplay: amount,
+		FromAddress: SenderAddress(acc, chain), ToAddress: to, AmountDisplay: amount,
 		Status: "pending", CreatedAt: time.Now().Unix(), UpdatedAt: time.Now().Unix(),
 	})
 }
@@ -819,19 +915,42 @@ func (a *WalletApp) renderWCOverlayModals(ctx *ui.Context, acc model.AccountMeta
 	a.mu.Lock()
 	prop := a.WCState.PendingProposal
 	signReq := a.WCState.PendingSignReq
+	unlocked := a.Unlocked
+	chains := append([]model.ChainConfig(nil), a.Chains...)
+	activeID := a.ActiveChainID
 	a.mu.Unlock()
 
 	if prop != nil {
+		ids := enabledEVMChainIDs(chains, activeID)
+		origin := strings.TrimSpace(prop.ProposerURL)
+		problem := ""
+		if !unlocked || !canSignWalletConnect(acc) {
+			problem = "该账户无法签名或钱包已锁定"
+		} else if origin == "" || len(ids) == 0 {
+			problem = "来源、请求的网络或权限不受支持"
+		}
 		components.Modal(ctx, func() {
 			components.Title(ctx, "DApp 连接请求: "+prop.ProposerName)
+			if origin != "" {
+				components.Text(ctx, "应用声明的来源 · 未验证")
+				components.CodeBlock(ctx, origin)
+			}
+			if problem != "" {
+				components.Alert(ctx, problem)
+			}
 			components.Row(ctx, func() {
-				components.Button(ctx, "批准", func() {
-					_, _ = a.wcClient.ApproveSession(*prop, acc.Addresses.ETH, []uint64{1, 8453, 42161})
-					a.mu.Lock()
-					a.WCState.PendingProposal = nil
-					a.mu.Unlock()
-				})
+				if problem == "" {
+					components.Button(ctx, "批准", func() {
+						_, _ = a.wcClient.ApproveSession(*prop, acc.Addresses.ETH, ids)
+						a.mu.Lock()
+						a.WCState.PendingProposal = nil
+						a.mu.Unlock()
+					})
+				}
 				components.Button(ctx, "拒绝", func() {
+					if a.wcClient != nil {
+						_ = a.wcClient.RejectSessionRequest(prop.PairingTopic, prop.ID, "User rejected")
+					}
 					a.mu.Lock()
 					a.WCState.PendingProposal = nil
 					a.mu.Unlock()
@@ -840,11 +959,29 @@ func (a *WalletApp) renderWCOverlayModals(ctx *ui.Context, acc model.AccountMeta
 		})
 	}
 	if signReq != nil {
+		reviewErr := wc.ReviewSignRequest(*signReq, acc.Addresses.ETH, time.Now())
+		if !unlocked || !canSignWalletConnect(acc) {
+			reviewErr = fmt.Errorf("该账户无法签名或钱包已锁定")
+		}
 		components.Modal(ctx, func() {
 			components.Title(ctx, "DApp 签名请求")
+			if signReq.PeerURL != "" {
+				components.Text(ctx, "应用声明的来源 · 未验证")
+				components.CodeBlock(ctx, signReq.PeerURL)
+			}
 			components.Text(ctx, signReq.Summary)
-			if err := wc.ReviewSignRequest(*signReq, acc.Addresses.ETH, time.Now()); err != nil {
-				components.Alert(ctx, err.Error())
+			if reviewErr != nil {
+				components.Alert(ctx, reviewErr.Error())
+				components.Button(ctx, "关闭", func() {
+					if a.wcClient != nil {
+						_ = a.wcClient.RejectSessionRequest(signReq.SessionTopic, signReq.RequestID, "Rejected")
+					}
+					a.mu.Lock()
+					a.WCState.PendingSignReq = nil
+					a.WCState.SignPassword = ""
+					a.mu.Unlock()
+				})
+				return
 			}
 			components.PasswordInput(ctx, "解锁密码", &a.WCState.SignPassword)
 			components.Button(ctx, "确认签名", func() {
@@ -852,6 +989,7 @@ func (a *WalletApp) renderWCOverlayModals(ctx *ui.Context, acc model.AccountMeta
 					a.mu.Lock()
 					a.GlobalToast = err.Error()
 					a.WCState.PendingSignReq = nil
+					a.WCState.SignPassword = ""
 					a.mu.Unlock()
 					return
 				}

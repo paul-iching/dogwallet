@@ -1,8 +1,9 @@
 package pages
 
 import (
+	"crypto/rand"
 	"fmt"
-	"math/rand"
+	"math/big"
 	"strings"
 
 	"dogwallet/internal/model"
@@ -32,9 +33,63 @@ func (s *CreateWalletState) InitNew() error {
 	s.Password = ""
 	s.ConfirmPwd = ""
 	s.ErrorMsg = ""
-	perm := rand.Perm(12)
-	s.VerifyIndices = [3]int{perm[0], perm[1], perm[2]}
+	idx, err := pickVerifyIndices(12, 3)
+	if err != nil {
+		return err
+	}
+	s.VerifyIndices = idx
 	return nil
+}
+
+func pickVerifyIndices(n, k int) ([3]int, error) {
+	var out [3]int
+	if k != 3 || n < 3 {
+		return out, fmt.Errorf("invalid verify index count")
+	}
+	perm := make([]int, n)
+	for i := range perm {
+		perm[i] = i
+	}
+	for i := n - 1; i > 0; i-- {
+		jBig, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
+		if err != nil {
+			return out, err
+		}
+		j := int(jBig.Int64())
+		perm[i], perm[j] = perm[j], perm[i]
+	}
+	copy(out[:], perm[:3])
+	return out, nil
+}
+
+func (s *ImportWalletState) SwitchMode(mode string) {
+	if s.Mode == mode {
+		return
+	}
+	s.Mode = mode
+	s.SecretText = ""
+	s.Password = ""
+	s.ErrorMsg = ""
+}
+
+func (s *ImportWalletState) SwitchChain(chain string) {
+	if s.Chain == chain {
+		return
+	}
+	s.Chain = chain
+	s.SecretText = ""
+	s.Password = ""
+	s.ErrorMsg = ""
+}
+
+func PasswordChangeError(oldPwd, newPwd, confirm string) string {
+	if newPwd != confirm {
+		return "两次新密码不一致"
+	}
+	if oldPwd != "" && oldPwd == newPwd {
+		return "新密码不能与当前密码相同"
+	}
+	return ""
 }
 
 func RenderCreateWalletPage(ctx *ui.Context, st *CreateWalletState, v *vault.Manager, onSuccess func(model.AccountMeta), onCancel func()) {
@@ -102,10 +157,18 @@ func RenderImportWalletPage(ctx *ui.Context, st *ImportWalletState, v *vault.Man
 		components.Title(ctx, "导入钱包")
 		components.Text(ctx, "旧版随机 SOL 地址无法由助记词重建，请核对应派生地址。")
 		components.Row(ctx, func() {
-			components.SecondaryButton(ctx, "助记词", func() { st.Mode = "mnemonic" })
-			components.SecondaryButton(ctx, "单链私钥", func() { st.Mode = "private_key" })
-			components.SecondaryButton(ctx, "观察钱包", func() { st.Mode = "watch" })
+			components.SecondaryButton(ctx, "助记词", func() { st.SwitchMode("mnemonic") })
+			components.SecondaryButton(ctx, "单链私钥", func() { st.SwitchMode("private_key") })
+			components.SecondaryButton(ctx, "观察钱包", func() { st.SwitchMode("watch") })
 		})
+		if st.Mode != "mnemonic" {
+			components.Row(ctx, func() {
+				for _, ch := range []string{"ETH", "BTC", "SOL"} {
+					c := ch
+					components.SecondaryButton(ctx, c, func() { st.SwitchChain(c) })
+				}
+			})
+		}
 		if st.ErrorMsg != "" {
 			components.Alert(ctx, st.ErrorMsg)
 		}
@@ -168,6 +231,10 @@ func RenderReceivePage(ctx *ui.Context, acc model.AccountMeta, selectedChain str
 		} else if selectedChain == "SOL" {
 			addr = acc.Addresses.SOL
 		}
+		if strings.TrimSpace(addr) == "" {
+			components.Alert(ctx, "当前账户没有此网络的地址")
+			return
+		}
 		components.QRCode(ctx, addr, 180)
 		components.CodeBlock(ctx, addr)
 		components.Button(ctx, "复制收款地址", func() { components.SetClipboard(addr) })
@@ -226,7 +293,13 @@ func RenderSecurityPage(ctx *ui.Context, st *SecurityPageState, v *vault.Manager
 				components.Row(ctx, func() {
 					for _, ch := range []string{"ETH", "BTC", "SOL"} {
 						c := ch
-						components.SecondaryButton(ctx, "导出 "+c, func() { st.ExportChain = c })
+						components.SecondaryButton(ctx, "导出 "+c, func() {
+							if st.ExportChain != c {
+								st.RevealedSecret = ""
+								st.VerifyPwd = ""
+							}
+							st.ExportChain = c
+						})
 					}
 				})
 				components.Button(ctx, "导出 "+st.ExportChain+" 私钥", func() {
@@ -240,9 +313,13 @@ func RenderSecurityPage(ctx *ui.Context, st *SecurityPageState, v *vault.Manager
 					st.ExpireAtUnix = now + 30
 				})
 			}
+			if acc.Type == model.AccountMnemonic {
+				components.Text(ctx, "旧版随机生成的 SOL 地址无法用助记词恢复，请单独备份对应私钥。")
+			}
 			if st.RevealedSecret != "" {
 				components.Text(ctx, fmt.Sprintf("剩余可见时间: %d 秒", st.ExpireAtUnix-now))
 				components.CodeBlock(ctx, st.RevealedSecret)
+				components.Button(ctx, "立即隐藏", func() { st.RevealedSecret = ""; st.VerifyPwd = "" })
 			}
 		})
 		components.Card(ctx, func() {
@@ -251,8 +328,8 @@ func RenderSecurityPage(ctx *ui.Context, st *SecurityPageState, v *vault.Manager
 			components.PasswordInput(ctx, "输入新密码", &st.NewPwd)
 			components.PasswordInput(ctx, "确认新密码", &st.ConfirmPwd)
 			components.Button(ctx, "重新加密并保存", func() {
-				if st.NewPwd != st.ConfirmPwd {
-					st.StatusMsg = "两次新密码不一致"
+				if msg := PasswordChangeError(st.OldPwd, st.NewPwd, st.ConfirmPwd); msg != "" {
+					st.StatusMsg = msg
 					return
 				}
 				err := v.ChangePassword(st.OldPwd, st.NewPwd)
@@ -290,13 +367,20 @@ func RenderDashboardPage(
 			components.Button(ctx, activeAcc.Name, onOpenAccounts)
 			components.SecondaryButton(ctx, loc.T("wallet.lock_now"), func() { onNavigate("lock") })
 		})
+		if activeAcc.Type == model.AccountWatchOnly {
+			components.Text(ctx, loc.T("home.watch"))
+		}
 		balDisplay := fmt.Sprintf("$ %.2f USD", totalUSD)
 		if hideBalance {
 			balDisplay = "**** USD"
 		}
 		components.Row(ctx, func() {
 			components.Title(ctx, balDisplay)
-			components.SecondaryButton(ctx, "显隐", onToggleHide)
+			hideLabel := loc.T("home.hide")
+			if hideBalance {
+				hideLabel = loc.T("home.show")
+			}
+			components.SecondaryButton(ctx, hideLabel, onToggleHide)
 		})
 		components.Row(ctx, func() {
 			components.Button(ctx, loc.T("nav.send"), func() { onNavigate("send") })

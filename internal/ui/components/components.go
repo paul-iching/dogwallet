@@ -2,6 +2,7 @@ package components
 
 import (
 	"image/color"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
@@ -75,7 +76,15 @@ func CodeBlock(c *ui.Context, src string) {
 }
 
 func QRCode(c *ui.Context, value string, size float32) {
-	code.QRCode(c, value, code.QRCodeProps{Size: size})
+	if strings.TrimSpace(value) == "" {
+		Alert(c, "无法生成收款二维码")
+		return
+	}
+	code.QRCode(c, value, code.QRCodeProps{
+		Size:       size,
+		Color:      ui.RGBA(0, 0, 0, 1),
+		Background: ui.RGBA(255, 255, 255, 1),
+	})
 }
 
 func Sparkline(c *ui.Context, title string, vals []float64) {

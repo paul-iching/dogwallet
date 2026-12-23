@@ -37,18 +37,34 @@ func LoadUserPreferencesWithDefaults(cache *infra.CacheDB, defaults UserPreferen
 	if prefs.Language == "" {
 		prefs.Language = i18n.LangZhCN
 	}
-	if prefs.AutoLockMinutes <= 0 {
-		prefs.AutoLockMinutes = 5
+	prefs.AutoLockMinutes = ClampAutoLockMinutes(prefs.AutoLockMinutes)
+	if cache == nil {
+		return prefs
 	}
 	if raw, ok := cache.Get(userPrefsCacheKey); ok {
-		_ = json.Unmarshal([]byte(raw), &prefs)
+		saved := prefs
+		if json.Unmarshal([]byte(raw), &saved) == nil {
+			saved.AutoLockMinutes = ClampAutoLockMinutes(saved.AutoLockMinutes)
+			prefs = saved
+		}
 		prefs.Theme = theme.Normalize(prefs.Theme)
 	}
 	return prefs
 }
 
+func ClampAutoLockMinutes(m int) int {
+	if m <= 0 || m > 60 {
+		return 5
+	}
+	return m
+}
+
 func SaveUserPreferences(cache *infra.CacheDB, prefs UserPreferences) {
+	if cache == nil {
+		return
+	}
 	prefs.Theme = theme.Normalize(prefs.Theme)
+	prefs.AutoLockMinutes = ClampAutoLockMinutes(prefs.AutoLockMinutes)
 	if raw, err := json.Marshal(prefs); err == nil {
 		cache.Set(userPrefsCacheKey, string(raw), 100*365*24*time.Hour)
 	}

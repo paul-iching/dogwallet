@@ -25,6 +25,12 @@ func (p *Preflight) Valid(now time.Time, acc model.AccountMeta, chain string, ch
 	if p == nil {
 		return false
 	}
+	if acc.Type == model.AccountWatchOnly {
+		return false
+	}
+	if acc.ID == "" || to == "" || amount == "" {
+		return false
+	}
 	if now.After(p.ExpiresAt) {
 		return false
 	}

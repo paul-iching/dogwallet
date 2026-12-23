@@ -5,6 +5,7 @@ import (
 
 	"dogwallet/internal/model"
 	"dogwallet/internal/ui/components"
+	"dogwallet/internal/ui/i18n"
 	"dogwallet/internal/vault"
 	"github.com/egoist/mygo/ui"
 )
@@ -19,40 +20,92 @@ type AddAccountState struct {
 	ErrorMsg   string
 }
 
-func RenderAccountsPage(ctx *ui.Context, accounts []model.AccountMeta, active model.AccountMeta, query *string, onSelect func(model.AccountMeta), onAdd func(), onBack func()) {
+func accountTypeLabel(acc model.AccountMeta, loc *i18n.Localizer) string {
+	if loc == nil {
+		switch acc.Type {
+		case model.AccountWatchOnly:
+			return "观察账户"
+		case model.AccountPrivateKey:
+			return "私钥账户"
+		default:
+			return "助记词账户"
+		}
+	}
+	switch acc.Type {
+	case model.AccountWatchOnly:
+		return loc.T("security.watch")
+	case model.AccountPrivateKey:
+		return loc.T("security.imported")
+	default:
+		return loc.T("security.hd")
+	}
+}
+
+func AccountMatchesQuery(acc model.AccountMeta, q string) bool {
+	if q == "" {
+		return true
+	}
+	hay := strings.ToLower(acc.Name + acc.Addresses.ETH + acc.ActiveBTCAddress() + acc.Addresses.SOL)
+	return strings.Contains(hay, q)
+}
+
+func (st *AddAccountState) SwitchKind(kind string) {
+	if st.Kind == kind {
+		return
+	}
+	st.Kind = kind
+	st.SecretText = ""
+	st.Password = ""
+	st.ErrorMsg = ""
+}
+
+func (st *AddAccountState) SwitchChain(chain string) {
+	if st.Chain == chain {
+		return
+	}
+	st.Chain = chain
+	st.SecretText = ""
+	st.Password = ""
+	st.ErrorMsg = ""
+}
+
+func RenderAccountsPage(ctx *ui.Context, loc *i18n.Localizer, accounts []model.AccountMeta, active model.AccountMeta, query *string, onSelect func(model.AccountMeta), onAdd func(), onBack func()) {
 	components.Container(ctx, func() {
 		components.Row(ctx, func() {
 			components.SecondaryButton(ctx, "←", onBack)
-			components.Title(ctx, "账户")
-			components.Button(ctx, "添加账户", onAdd)
+			components.Title(ctx, loc.T("accounts.switch"))
+			components.Button(ctx, loc.T("accounts.add"), onAdd)
 		})
-		components.Input(ctx, "搜索名称或地址", query)
+		components.Input(ctx, loc.T("accounts.search"), query)
 		q := strings.ToLower(strings.TrimSpace(*query))
 		components.Card(ctx, func() {
-			components.Text(ctx, "当前账户")
-			components.Text(ctx, active.Name+" · "+string(active.Type))
+			components.Text(ctx, loc.T("accounts.current"))
+			components.Text(ctx, active.Name+" · "+accountTypeLabel(active, loc))
 		})
+		shown := 0
 		for _, acc := range accounts {
 			item := acc
 			if item.ID == active.ID {
 				continue
 			}
-			hay := strings.ToLower(item.Name + item.Addresses.ETH + item.ActiveBTCAddress() + item.Addresses.SOL)
-			if q != "" && !strings.Contains(hay, q) {
+			if !AccountMatchesQuery(item, q) {
 				continue
 			}
+			shown++
 			components.Card(ctx, func() {
 				components.Button(ctx, item.Name, func() { onSelect(item) })
-				components.Text(ctx, string(item.Type))
+				components.Text(ctx, accountTypeLabel(item, loc))
 			})
 		}
 		if len(accounts) == 1 {
-			components.Text(ctx, "只有一个账户。可添加私钥、助记词或观察地址。")
+			components.Text(ctx, loc.T("accounts.single"))
+		} else if shown == 0 {
+			components.Text(ctx, loc.T("accounts.empty"))
 		}
 	})
 }
 
-func RenderAddAccountPage(ctx *ui.Context, st *AddAccountState, v *vault.Manager, onSuccess func(model.AccountMeta), onBack func()) {
+func RenderAddAccountPage(ctx *ui.Context, loc *i18n.Localizer, st *AddAccountState, v *vault.Manager, onSuccess func(model.AccountMeta), onBack func()) {
 	if st.Kind == "" {
 		st.Kind = "private_key"
 	}
@@ -62,18 +115,18 @@ func RenderAddAccountPage(ctx *ui.Context, st *AddAccountState, v *vault.Manager
 	components.Container(ctx, func() {
 		components.Row(ctx, func() {
 			components.SecondaryButton(ctx, "←", onBack)
-			components.Title(ctx, "添加账户")
+			components.Title(ctx, loc.T("accounts.add"))
 		})
 		components.Row(ctx, func() {
-			components.Button(ctx, "导入私钥", func() { st.Kind = "private_key"; st.SecretText = "" })
-			components.Button(ctx, "导入助记词", func() { st.Kind = "mnemonic"; st.SecretText = "" })
-			components.Button(ctx, "观察地址", func() { st.Kind = "watch"; st.SecretText = "" })
+			components.Button(ctx, loc.T("accounts.private_key"), func() { st.SwitchKind("private_key") })
+			components.Button(ctx, loc.T("accounts.mnemonic"), func() { st.SwitchKind("mnemonic") })
+			components.Button(ctx, loc.T("accounts.watch"), func() { st.SwitchKind("watch") })
 		})
 		if st.Kind != "mnemonic" {
 			components.Row(ctx, func() {
 				for _, ch := range []string{"ETH", "BTC", "SOL"} {
 					c := ch
-					components.SecondaryButton(ctx, c, func() { st.Chain = c; st.SecretText = "" })
+					components.SecondaryButton(ctx, c, func() { st.SwitchChain(c) })
 				}
 			})
 		}
@@ -89,27 +142,31 @@ func RenderAddAccountPage(ctx *ui.Context, st *AddAccountState, v *vault.Manager
 				hint = "Solana Base58 私钥"
 			}
 		case "mnemonic":
-			hint = "12 个助记词（输入框遮盖，实时计词）"
+			hint = loc.T("accounts.words")
 		default:
-			hint = st.Chain + " 观察地址"
+			hint = loc.Tf("accounts.address", st.Chain)
 		}
 		components.PasswordInput(ctx, hint, &st.SecretText)
 		if st.Kind == "mnemonic" {
-			components.Text(ctx, fmtWordCount(st.SecretText))
+			components.Text(ctx, loc.Tf("accounts.count", len(strings.Fields(st.SecretText))))
 			if v.Version() == 2 {
-				components.Text(ctx, "导入第二套不同助记词将升级到 v3。请先离线备份。")
+				components.Text(ctx, loc.T("accounts.migrate"))
 			}
 		}
-		components.Input(ctx, "账户名称（可选）", &st.Label)
-		components.PasswordInput(ctx, "当前解锁密码", &st.Password)
+		components.Input(ctx, loc.T("accounts.name"), &st.Label)
+		components.PasswordInput(ctx, loc.T("security.current"), &st.Password)
 		if st.ErrorMsg != "" {
 			components.Alert(ctx, st.ErrorMsg)
 		}
-		label := "添加账户"
+		label := loc.T("accounts.confirm")
 		if st.Kind == "mnemonic" && v.Version() == 2 {
-			label = "升级并添加账户"
+			label = loc.T("accounts.upgradeConfirm")
 		}
 		components.Button(ctx, label, func() {
+			if st.Kind != "watch" && st.Password == "" {
+				st.ErrorMsg = loc.T("security.enter")
+				return
+			}
 			var (
 				acc model.AccountMeta
 				err error
@@ -140,26 +197,4 @@ func RenderAddAccountPage(ctx *ui.Context, st *AddAccountState, v *vault.Manager
 			onSuccess(acc)
 		})
 	})
-}
-
-func fmtWordCount(s string) string {
-	n := 0
-	for _, w := range strings.Fields(s) {
-		if w != "" {
-			n++
-		}
-	}
-	return strings.TrimSpace("词数: ") + itoa(n)
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b []byte
-	for n > 0 {
-		b = append([]byte{byte('0' + n%10)}, b...)
-		n /= 10
-	}
-	return string(b)
 }
