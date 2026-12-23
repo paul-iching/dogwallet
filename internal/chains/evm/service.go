@@ -114,6 +114,112 @@ func EstimateOPStackL1Fee(ctx context.Context, cli *ethclient.Client, rlpTx []by
 	return new(big.Int).SetBytes(out[:32]), nil
 }
 
+type SignedETHTx struct {
+	Tx    *types.Transaction
+	Hash  string
+	Nonce uint64
+	From  common.Address
+	Gas   uint64
+}
+
+func (s *Service) SignETH(
+	ctx context.Context,
+	chainID uint64,
+	privHex, toHex string,
+	amountWei, tipCap, feeCap *big.Int,
+	data []byte,
+	gasCap uint64,
+) (*SignedETHTx, error) {
+	if err := validateETHSendInputs(chainID, toHex, amountWei, data); err != nil {
+		return nil, err
+	}
+	if tipCap == nil || feeCap == nil || tipCap.Sign() < 0 || feeCap.Cmp(tipCap) < 0 || feeCap.BitLen() > 256 {
+		return nil, errors.New("无效 Gas 费率")
+	}
+	privBytes, err := hex.DecodeString(strings.TrimPrefix(privHex, "0x"))
+	if err != nil {
+		return nil, err
+	}
+	defer clear(privBytes)
+
+	ecdsaKey, err := crypto.ToECDSA(privBytes)
+	if err != nil {
+		return nil, err
+	}
+	fromAddr := crypto.PubkeyToAddress(ecdsaKey.PublicKey)
+	toAddr := common.HexToAddress(toHex)
+
+	var signed *SignedETHTx
+	err = s.pool.Execute(fmt.Sprintf("evm_%d", chainID), func(rpcURL string) error {
+		cli, err := ethclient.DialContext(ctx, rpcURL)
+		if err != nil {
+			return err
+		}
+		defer cli.Close()
+
+		actualID, err := cli.ChainID(ctx)
+		if err != nil {
+			return err
+		}
+		if actualID == nil || actualID.Cmp(new(big.Int).SetUint64(chainID)) != 0 {
+			return errors.New("RPC ChainID 不匹配")
+		}
+		nonce, err := cli.PendingNonceAt(ctx, fromAddr)
+		if err != nil {
+			return err
+		}
+		est, estErr := cli.EstimateGas(ctx, ethereum.CallMsg{From: fromAddr, To: &toAddr, Value: amountWei, Data: data})
+		if estErr != nil {
+			return estErr
+		}
+		if est < 21000 || est > 100000000 {
+			return errors.New("Gas 估算超出范围")
+		}
+		gasLimit := est
+		if len(data) > 0 {
+			gasLimit = est * 115 / 100
+		}
+		if gasCap > 0 && gasLimit > gasCap {
+			return errors.New("Gas 超过预检上限，已停止广播")
+		}
+
+		tx := types.NewTx(&types.DynamicFeeTx{
+			ChainID:   new(big.Int).SetUint64(chainID),
+			Nonce:     nonce,
+			GasTipCap: tipCap,
+			GasFeeCap: feeCap,
+			Gas:       gasLimit,
+			To:        &toAddr,
+			Value:     amountWei,
+			Data:      data,
+		})
+		signedTx, err := types.SignTx(tx, types.LatestSignerForChainID(new(big.Int).SetUint64(chainID)), ecdsaKey)
+		if err != nil {
+			return err
+		}
+		signed = &SignedETHTx{Tx: signedTx, Hash: signedTx.Hash().Hex(), Nonce: nonce, From: fromAddr, Gas: gasLimit}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return signed, nil
+}
+
+func (s *Service) BroadcastSignedTx(ctx context.Context, chainID uint64, tx *types.Transaction) error {
+	if tx == nil {
+		return errors.New("缺少已签名交易")
+	}
+	return s.pool.Execute(fmt.Sprintf("evm_%d", chainID), func(rpcURL string) error {
+		cli, err := ethclient.DialContext(ctx, rpcURL)
+		if err != nil {
+			return err
+		}
+		defer cli.Close()
+		return cli.SendTransaction(ctx, tx)
+	})
+}
+
 func (s *Service) SignAndSendETH(
 	ctx context.Context,
 	chainID uint64,
@@ -121,91 +227,14 @@ func (s *Service) SignAndSendETH(
 	amountWei, tipCap, feeCap *big.Int,
 	data []byte,
 ) (string, error) {
-	if err := validateETHSendInputs(chainID, toHex, amountWei, data); err != nil {
-		return "", err
-	}
-	if tipCap == nil || feeCap == nil || tipCap.Sign() < 0 || feeCap.Cmp(tipCap) < 0 || feeCap.BitLen() > 256 {
-		return "", errors.New("无效 Gas 费率")
-	}
-	privBytes, err := hex.DecodeString(strings.TrimPrefix(privHex, "0x"))
+	signed, err := s.SignETH(ctx, chainID, privHex, toHex, amountWei, tipCap, feeCap, data, 0)
 	if err != nil {
 		return "", err
 	}
-	defer clear(privBytes)
-
-	ecdsaKey, err := crypto.ToECDSA(privBytes)
-	if err != nil {
+	if err := s.BroadcastSignedTx(ctx, chainID, signed.Tx); err != nil {
 		return "", err
 	}
-	fromAddr := crypto.PubkeyToAddress(ecdsaKey.PublicKey)
-	toAddr := common.HexToAddress(toHex)
-
-	var (
-		signedTx *types.Transaction
-		txHash   string
-	)
-	err = s.pool.ExecutePrepared(fmt.Sprintf("evm_%d", chainID),
-		func(rpcURL string) error {
-			cli, err := ethclient.DialContext(ctx, rpcURL)
-			if err != nil {
-				return err
-			}
-			defer cli.Close()
-
-			actualID, err := cli.ChainID(ctx)
-			if err != nil {
-				return err
-			}
-			if actualID == nil || actualID.Cmp(new(big.Int).SetUint64(chainID)) != 0 {
-				return errors.New("RPC ChainID 不匹配")
-			}
-			nonce, err := cli.PendingNonceAt(ctx, fromAddr)
-			if err != nil {
-				return err
-			}
-			gasLimit := uint64(21000)
-			if len(data) > 0 {
-				est, estErr := cli.EstimateGas(ctx, ethereum.CallMsg{From: fromAddr, To: &toAddr, Value: amountWei, Data: data})
-				if estErr != nil {
-					return estErr
-				}
-				if est < 21000 || est > 100000000 {
-					return errors.New("Gas 估算超出范围")
-				}
-				gasLimit = est * 115 / 100
-			}
-
-			tx := types.NewTx(&types.DynamicFeeTx{
-				ChainID:   new(big.Int).SetUint64(chainID),
-				Nonce:     nonce,
-				GasTipCap: tipCap,
-				GasFeeCap: feeCap,
-				Gas:       gasLimit,
-				To:        &toAddr,
-				Value:     amountWei,
-				Data:      data,
-			})
-			signed, err := types.SignTx(tx, types.LatestSignerForChainID(new(big.Int).SetUint64(chainID)), ecdsaKey)
-			if err != nil {
-				return err
-			}
-			signedTx = signed
-			return nil
-		},
-		func(rpcURL string) error {
-			cli, err := ethclient.DialContext(ctx, rpcURL)
-			if err != nil {
-				return err
-			}
-			defer cli.Close()
-			if err := cli.SendTransaction(ctx, signedTx); err != nil {
-				return err
-			}
-			txHash = signedTx.Hash().Hex()
-			return nil
-		},
-	)
-	return txHash, err
+	return signed.Hash, nil
 }
 
 func (s *Service) SignAndSendERC20(
