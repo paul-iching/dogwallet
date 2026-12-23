@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,22 +28,23 @@ import (
 )
 
 type SendFormState struct {
-	Chain          string
-	AssetSymbol    string
-	TokenContract  string
-	TokenDecimals  uint8
-	IsToken2022    bool
-	GasTier        string
-	RecipientInput string
-	AmountInput    string
-	FeeRateSatVB   string
-	PasswordInput  string
-	GuardAlert     string
-	GuardWarning   string
-	MatchedLabel   string
-	PreviewSummary string
-	Submitting     bool
-	ErrorMsg       string
+	Chain            string
+	AssetSymbol      string
+	TokenContract    string
+	TokenDecimals    uint8
+	IsToken2022      bool
+	GasTier          string
+	RecipientInput   string
+	AmountInput      string
+	FeeRateSatVB     string
+	PasswordInput    string
+	GuardAlert       string
+	GuardWarning     string
+	MatchedLabel     string
+	PreviewSummary   string
+	Submitting       bool
+	PreflightRunning bool
+	ErrorMsg         string
 }
 
 type NetworksPageState struct {
@@ -288,7 +288,7 @@ func (a *WalletApp) refreshBalancesAsync(acc model.AccountMeta) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		var ethFloat, btcFloat float64
+		var ethFloat, btcFloat, solFloat float64
 		if acc.Addresses.ETH != "" {
 			_ = a.rpcPool.Execute(fmt.Sprintf("evm_%d", a.ActiveChainID), func(rpcURL string) error {
 				cli, err := ethclient.DialContext(ctx, rpcURL)
@@ -304,8 +304,8 @@ func (a *WalletApp) refreshBalancesAsync(acc model.AccountMeta) {
 				return nil
 			})
 		}
-		if acc.ActiveBTCAddress() != "" {
-			if utxos, err := a.btcCli.GetAddressUTXOs(ctx, acc.ActiveBTCAddress(), false); err == nil {
+		if nativeBTC, err := NativeSegWitAddress(acc); err == nil {
+			if utxos, err := a.btcCli.GetAddressUTXOs(ctx, nativeBTC, false); err == nil {
 				var totalSats int64
 				for _, u := range utxos {
 					totalSats += u.ValueSats
@@ -313,10 +313,16 @@ func (a *WalletApp) refreshBalancesAsync(acc model.AccountMeta) {
 				btcFloat = float64(totalSats) / 1e8
 			}
 		}
+		if acc.Addresses.SOL != "" {
+			if lamports, err := a.solSvc.GetNativeBalance(ctx, acc.Addresses.SOL); err == nil {
+				solFloat = sol.LamportsToSOL(lamports)
+			}
+		}
 		a.mu.Lock()
 		if a.ActiveAccount.ID == acc.ID {
 			a.NativeBal["ETH"] = ethFloat
 			a.NativeBal["BTC"] = btcFloat
+			a.NativeBal["SOL"] = solFloat
 			a.recalculateTotalUSDLocked()
 		}
 		a.mu.Unlock()
@@ -654,7 +660,13 @@ func (a *WalletApp) renderSendPage(ctx *ui.Context, acc model.AccountMeta) {
 		if a.SendState.Chain == "SOL" {
 			components.Input(ctx, "代币 Mint（留空为原生 SOL）", &a.SendState.TokenContract)
 		}
+		if a.SendState.Chain == "BTC" {
+			components.Text(ctx, "当前仅支持 Native SegWit (bc1q) 发送与签名，暂不可使用 Taproot / Legacy。")
+		}
 		components.PasswordInput(ctx, "输入解锁密码", &a.SendState.PasswordInput)
+		if a.SendState.PreflightRunning {
+			components.Text(ctx, "正在链上预演…")
+		}
 		if a.preflight != nil && a.preflight.Valid(time.Now(), acc, a.SendState.Chain, a.ActiveChainID, a.SendState.RecipientInput, a.SendState.AmountInput, a.SendState.TokenContract) {
 			components.Text(ctx, "预演有效至 "+a.preflight.ExpiresAt.Format("15:04:05")+" · "+a.preflight.FeeSummary)
 		}
@@ -668,24 +680,145 @@ func (a *WalletApp) renderSendPage(ctx *ui.Context, acc model.AccountMeta) {
 
 func (a *WalletApp) runPreflight(acc model.AccountMeta) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	if a.SendState.Submitting || a.SendState.PreflightRunning {
+		a.mu.Unlock()
+		return
+	}
 	toAddr := strings.TrimSpace(a.SendState.RecipientInput)
 	amtStr := strings.TrimSpace(a.SendState.AmountInput)
+	token := strings.TrimSpace(a.SendState.TokenContract)
+	chain := a.SendState.Chain
+	chainID := a.ActiveChainID
+	tokenDecimals := a.SendState.TokenDecimals
 	if acc.Type == model.AccountWatchOnly {
 		a.SendState.ErrorMsg = "观察钱包为只读模式，无法发起转账"
+		a.mu.Unlock()
 		return
 	}
 	if toAddr == "" || amtStr == "" {
 		a.SendState.ErrorMsg = "请填写收款地址和转账数量"
+		a.mu.Unlock()
 		return
 	}
 	a.SendState.ErrorMsg = ""
-	a.preflight = &Preflight{
-		Chain: a.SendState.Chain, ChainID: a.ActiveChainID, FromAccountID: acc.ID,
-		ToAddress: toAddr, Contract: a.SendState.TokenContract,
-		Amount: amtStr, FeeSummary: "链上预演通过（本地草稿）",
-		ExpiresAt: time.Now().Add(PreflightTTL), CreatedAt: time.Now(),
+	a.preflight = nil
+	a.SendState.PreflightRunning = true
+	a.mu.Unlock()
+
+	go func() {
+		defer func() {
+			a.mu.Lock()
+			a.SendState.PreflightRunning = false
+			a.mu.Unlock()
+			a.triggerRender()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		pf, err := a.performPreflight(ctx, acc, chain, chainID, toAddr, amtStr, token, tokenDecimals)
+		a.mu.Lock()
+		if err != nil {
+			a.SendState.ErrorMsg = err.Error()
+			a.SendState.PasswordInput = ""
+			a.preflight = nil
+		} else {
+			a.preflight = pf
+		}
+		a.mu.Unlock()
+	}()
+}
+
+func (a *WalletApp) performPreflight(ctx context.Context, acc model.AccountMeta, chain string, chainID uint64, to, amount, token string, tokenDecimals uint8) (*Preflight, error) {
+	now := time.Now()
+	pf := &Preflight{
+		Chain: chain, ChainID: chainID, FromAccountID: acc.ID,
+		ToAddress: to, Contract: token, Amount: amount,
+		ExpiresAt: now.Add(PreflightTTL), CreatedAt: now,
 	}
+	switch chain {
+	case "ETH":
+		dec := uint8(18)
+		toHex := to
+		value := (*big.Int)(nil)
+		var data []byte
+		if token != "" {
+			dec = tokenDecimals
+			if dec == 0 {
+				dec = 18
+			}
+			amt, err := DecimalToBaseUnits(amount, dec)
+			if err != nil {
+				return nil, err
+			}
+			encoded, err := evm.EncodeERC20Transfer(to, amt)
+			if err != nil {
+				return nil, err
+			}
+			data = encoded
+			toHex = token
+			value = big.NewInt(0)
+		} else {
+			amt, err := DecimalToBaseUnits(amount, 18)
+			if err != nil {
+				return nil, err
+			}
+			value = amt
+		}
+		got, err := a.evmSvc.PreflightCall(ctx, chainID, acc.Addresses.ETH, toHex, value, data, big.NewInt(1.5e9), big.NewInt(25e9))
+		if err != nil {
+			return nil, err
+		}
+		pf.GasLimit = got.GasLimit
+		pf.Nonce = got.Nonce
+		pf.FeeSummary = FormatEVMPreflight(got.GasLimit, got.Nonce, got.ChainID)
+	case "BTC":
+		fromBTC, err := NativeSegWitSendAddress(acc)
+		if err != nil {
+			return nil, err
+		}
+		satsBI, err := DecimalToBaseUnits(amount, 8)
+		if err != nil {
+			return nil, err
+		}
+		utxos, err := a.btcCli.GetAddressUTXOs(ctx, fromBTC, true)
+		if err != nil {
+			return nil, err
+		}
+		const feeRate int64 = 20
+		sel, err := btc.SelectCoinsForAddress(utxos, satsBI.Int64(), feeRate, fromBTC, to)
+		if err != nil {
+			return nil, err
+		}
+		pf.FeeRateSatVB = feeRate
+		pf.FeeSummary = FormatBTCPreflight(len(sel.Selected), sel.FeeSats, sel.ChangeSats, feeRate)
+	case "SOL":
+		dec := uint8(9)
+		if token != "" {
+			dec = tokenDecimals
+			if dec == 0 {
+				dec = 9
+			}
+		}
+		amt, err := DecimalToBaseUnits(amount, dec)
+		if err != nil {
+			return nil, err
+		}
+		var got *sol.SimulateResult
+		if token == "" {
+			got, err = a.solSvc.SimulateUnsignedNative(ctx, acc.Addresses.SOL, to, amt.Uint64())
+		} else {
+			got, err = a.solSvc.SimulateUnsignedToken(ctx, acc.Addresses.SOL, token, to, amt.Uint64(), dec)
+		}
+		if err != nil {
+			return nil, err
+		}
+		pf.FeeSummary = FormatSOLPreflight(got.UnitsConsumed)
+	default:
+		return nil, fmt.Errorf("不支持的网络")
+	}
+	if IsLocalDraftSummary(pf.FeeSummary) || pf.FeeSummary == "" {
+		return nil, fmt.Errorf("链上预演未返回有效结果")
+	}
+	return pf, nil
 }
 
 func (a *WalletApp) executeSendAsync(acc model.AccountMeta) {
@@ -709,6 +842,11 @@ func (a *WalletApp) executeSendAsync(acc model.AccountMeta) {
 	}
 	pwd := a.SendState.PasswordInput
 	tokenDecimals := a.SendState.TokenDecimals
+	gasCap := a.preflight.GasLimit
+	feeRate := a.preflight.FeeRateSatVB
+	if feeRate <= 0 {
+		feeRate = 20
+	}
 	a.SendState.PasswordInput = ""
 	a.SendState.Submitting = true
 	a.SendState.ErrorMsg = ""
@@ -735,95 +873,41 @@ func (a *WalletApp) executeSendAsync(acc model.AccountMeta) {
 		defer cancel()
 
 		fromAddr := SenderAddress(acc, chain)
+		if chain == "BTC" {
+			native, err := NativeSegWitSendAddress(acc)
+			if err != nil {
+				sendErr = err
+				return
+			}
+			fromAddr = native
+		}
 		var txHash string
 		sendErr = a.vaultMgr.WithAddressSecret(acc.ID, chain, pwd, fromAddr, func(secret []byte) error {
-			switch chain {
-			case "ETH":
-				dec := uint8(18)
-				if token != "" {
-					dec = tokenDecimals
-					if dec == 0 {
-						dec = 18
-					}
-				}
-				valWei, e := DecimalToBaseUnits(amtStr, dec)
-				if e != nil {
-					return e
-				}
-				localHash := "pending-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-				if persistErr := a.persistPending(acc, chain, chainID, toAddr, amtStr, localHash); persistErr != nil {
-					return persistErr
-				}
-				persisted = true
-				var h string
-				var broadcastErr error
-				if token != "" {
-					h, broadcastErr = a.evmSvc.SignAndSendERC20(ctx, chainID, string(secret), token, toAddr, valWei, big.NewInt(1.5e9), big.NewInt(25e9))
-				} else {
-					h, broadcastErr = a.evmSvc.SignAndSendETH(ctx, chainID, string(secret), toAddr, valWei, big.NewInt(1.5e9), big.NewInt(25e9), nil)
-				}
-				if broadcastErr != nil {
-					return broadcastErr
-				}
-				txHash = h
-			case "BTC":
-				satsBI, e := DecimalToBaseUnits(amtStr, 8)
-				if e != nil {
-					return e
-				}
-				sats := satsBI.Int64()
-				fromBTC := acc.ActiveBTCAddress()
-				utxos, e := a.btcCli.GetAddressUTXOs(ctx, fromBTC, true)
-				if e != nil {
-					return e
-				}
-				sel, e := btc.SelectCoinsBnB(utxos, sats, 20)
-				if e != nil {
-					return e
-				}
-				rawHex, e := btc.BuildAndSignP2WPKH(string(secret), toAddr, fromBTC, sats, sel)
-				if e != nil {
-					return e
-				}
-				localHash := "pending-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-				if persistErr := a.persistPending(acc, chain, 0, toAddr, amtStr, localHash); persistErr != nil {
-					return persistErr
-				}
-				persisted = true
-				h, e := a.btcCli.BroadcastTx(ctx, rawHex)
-				if e != nil {
-					return e
-				}
-				txHash = h
-			case "SOL":
-				dec := uint8(9)
-				if token != "" {
-					dec = tokenDecimals
-					if dec == 0 {
-						dec = 9
-					}
-				}
-				amt, e := DecimalToBaseUnits(amtStr, dec)
-				if e != nil {
-					return e
-				}
-				localHash := "pending-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-				if persistErr := a.persistPending(acc, chain, 0, toAddr, amtStr, localHash); persistErr != nil {
-					return persistErr
-				}
-				persisted = true
-				var h string
-				var broadcastErr error
-				if token != "" {
-					h, _, broadcastErr = a.solSvc.TransferSPLOrToken2022(ctx, string(secret), token, toAddr, amt.Uint64(), dec)
-				} else {
-					h, broadcastErr = a.solSvc.TransferNativeSOL(ctx, string(secret), toAddr, amt.Uint64(), 5000)
-				}
-				if broadcastErr != nil {
-					return broadcastErr
-				}
-				txHash = h
+			outbound, signedBroadcast, err := a.signOutbound(ctx, acc, chain, chainID, fromAddr, toAddr, amtStr, token, tokenDecimals, secret, gasCap, feeRate)
+			if err != nil {
+				return err
 			}
+			res, commitErr := CommitSignedOutbound(
+				func(tx SignedOutbound) error {
+					if err := a.cacheDB.UpsertTransaction(PendingRecordFromSigned(acc, tx)); err != nil {
+						return err
+					}
+					a.reloadHistory(acc)
+					return nil
+				},
+				func(tx SignedOutbound) error { return signedBroadcast(tx) },
+				func(tx SignedOutbound) {
+					if a.tracker != nil {
+						a.tracker.Track(TrackedTxFromSigned(tx))
+					}
+				},
+				outbound,
+			)
+			persisted = res.Persisted
+			if commitErr != nil {
+				return commitErr
+			}
+			txHash = outbound.Hash
 			return nil
 		})
 		if sendErr != nil {
@@ -837,12 +921,153 @@ func (a *WalletApp) executeSendAsync(acc model.AccountMeta) {
 	}()
 }
 
-func (a *WalletApp) persistPending(acc model.AccountMeta, chain string, chainID uint64, to, amount, hash string) error {
-	return a.cacheDB.UpsertTransaction(infra.TransactionRecord{
-		Hash: hash, AccountID: acc.ID, Chain: chain, ChainID: chainID, Direction: "out",
-		FromAddress: SenderAddress(acc, chain), ToAddress: to, AmountDisplay: amount,
-		Status: "pending", CreatedAt: time.Now().Unix(), UpdatedAt: time.Now().Unix(),
-	})
+func (a *WalletApp) signOutbound(
+	ctx context.Context,
+	acc model.AccountMeta,
+	chain string,
+	chainID uint64,
+	fromAddr, toAddr, amtStr, token string,
+	tokenDecimals uint8,
+	secret []byte,
+	gasCap uint64,
+	feeRate int64,
+) (SignedOutbound, func(SignedOutbound) error, error) {
+	now := time.Now().Unix()
+	switch chain {
+	case "ETH":
+		dec := uint8(18)
+		toHex := toAddr
+		value := (*big.Int)(nil)
+		var data []byte
+		if token != "" {
+			dec = tokenDecimals
+			if dec == 0 {
+				dec = 18
+			}
+			valWei, err := DecimalToBaseUnits(amtStr, dec)
+			if err != nil {
+				return SignedOutbound{}, nil, err
+			}
+			encoded, err := evm.EncodeERC20Transfer(toAddr, valWei)
+			if err != nil {
+				return SignedOutbound{}, nil, err
+			}
+			data = encoded
+			toHex = token
+			value = big.NewInt(0)
+		} else {
+			valWei, err := DecimalToBaseUnits(amtStr, 18)
+			if err != nil {
+				return SignedOutbound{}, nil, err
+			}
+			value = valWei
+		}
+		if gasCap == 0 {
+			return SignedOutbound{}, nil, fmt.Errorf("缺少预检 Gas 上限")
+		}
+		signed, err := a.evmSvc.SignETH(ctx, chainID, string(secret), toHex, value, big.NewInt(1.5e9), big.NewInt(25e9), data, gasCap)
+		if err != nil {
+			return SignedOutbound{}, nil, err
+		}
+		out := SignedOutbound{
+			Hash: signed.Hash, Chain: "ETH", ChainID: chainID, From: fromAddr, To: toAddr,
+			Amount: amtStr, Nonce: signed.Nonce, CreatedAt: now,
+		}
+		return out, func(SignedOutbound) error {
+			return a.evmSvc.BroadcastSignedTx(ctx, chainID, signed.Tx)
+		}, nil
+	case "BTC":
+		satsBI, err := DecimalToBaseUnits(amtStr, 8)
+		if err != nil {
+			return SignedOutbound{}, nil, err
+		}
+		sats := satsBI.Int64()
+		utxos, err := a.btcCli.GetAddressUTXOs(ctx, fromAddr, true)
+		if err != nil {
+			return SignedOutbound{}, nil, err
+		}
+		sel, err := btc.SelectCoinsForAddress(utxos, sats, feeRate, fromAddr, toAddr)
+		if err != nil {
+			return SignedOutbound{}, nil, err
+		}
+		rawHex, err := btc.BuildAndSignP2WPKH(string(secret), toAddr, fromAddr, sats, sel)
+		if err != nil {
+			return SignedOutbound{}, nil, err
+		}
+		txid, err := btc.TransactionID(rawHex)
+		if err != nil {
+			return SignedOutbound{}, nil, err
+		}
+		first := ""
+		if len(sel.Selected) > 0 {
+			first = fmt.Sprintf("%s:%d", sel.Selected[0].TxID, sel.Selected[0].Vout)
+		}
+		out := SignedOutbound{
+			Hash: txid, Chain: "BTC", From: fromAddr, To: toAddr, Amount: amtStr,
+			FeeDisplay: fmt.Sprintf("%d sat", sel.FeeSats), RawTxHex: rawHex, FirstInput: first,
+			CanRBF: true, CreatedAt: now,
+		}
+		return out, func(tx SignedOutbound) error {
+			_, err := a.btcCli.BroadcastTx(ctx, tx.RawTxHex)
+			return err
+		}, nil
+	case "SOL":
+		dec := uint8(9)
+		if token != "" {
+			dec = tokenDecimals
+			if dec == 0 {
+				dec = 9
+			}
+		}
+		amt, err := DecimalToBaseUnits(amtStr, dec)
+		if err != nil {
+			return SignedOutbound{}, nil, err
+		}
+		var signed *sol.SignedSOLTx
+		if token != "" {
+			signed, _, err = a.solSvc.SignSPLOrToken2022(ctx, string(secret), token, toAddr, amt.Uint64(), dec)
+		} else {
+			signed, err = a.solSvc.SignNativeSOL(ctx, string(secret), toAddr, amt.Uint64(), 5000)
+		}
+		if err != nil {
+			return SignedOutbound{}, nil, err
+		}
+		out := SignedOutbound{
+			Hash: signed.Sig, Chain: "SOL", From: fromAddr, To: toAddr, Amount: amtStr, CreatedAt: now,
+		}
+		return out, func(SignedOutbound) error {
+			_, err := a.solSvc.BroadcastSOL(ctx, signed.Tx)
+			return err
+		}, nil
+	default:
+		return SignedOutbound{}, nil, fmt.Errorf("不支持的网络")
+	}
+}
+
+func (a *WalletApp) reloadHistory(acc model.AccountMeta) {
+	if a.HistoryView == nil {
+		return
+	}
+	records, err := a.cacheDB.ListTransactionsByAccount(acc.ID, 50, 0)
+	if err != nil {
+		return
+	}
+	items := make([]pages.HistoryTxItem, 0, len(records))
+	for _, r := range records {
+		var prevIns []btc.PrevUTXO
+		if r.PrevInputsJSON != "" {
+			_ = json.Unmarshal([]byte(r.PrevInputsJSON), &prevIns)
+		}
+		items = append(items, pages.HistoryTxItem{
+			Hash: r.Hash, Chain: r.Chain, ChainID: r.ChainID, Direction: r.Direction,
+			ToAddress: r.ToAddress, AmountDisplay: r.AmountDisplay, FeeDisplay: r.FeeDisplay,
+			Status: pages.TxStatus(r.Status), Timestamp: r.CreatedAt, Nonce: r.Nonce,
+			RawTxHex: r.RawTxHex, PrevInputs: prevIns, CanRBF: r.CanRBF,
+		})
+	}
+	a.mu.Lock()
+	a.HistoryView.Txs = items
+	a.mu.Unlock()
 }
 
 func (a *WalletApp) renderPerformancePage(ctx *ui.Context) {

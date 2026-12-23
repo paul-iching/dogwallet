@@ -239,6 +239,9 @@ func BuildAndSignP2WPKH(wifStr, toAddrStr, changeAddrStr string, amountSats int6
 	if err != nil {
 		return "", err
 	}
+	if !IsNativeSegWit(changeAddrStr) || changeAddrStr != selfP2WPKH.EncodeAddress() {
+		return "", errors.New("找零必须回到本账户 Native SegWit 地址")
+	}
 	selfPkScript, err := txscript.PayToAddrScript(selfP2WPKH)
 	if err != nil {
 		return "", err
