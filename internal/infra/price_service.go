@@ -12,6 +12,7 @@ import (
 type CoinPrice struct {
 	Symbol       string  `json:"symbol"`
 	USD          float64 `json:"usd"`
+	HasChange    bool    `json:"has_change"`
 	Change24hPct float64 `json:"change_24h_pct"`
 }
 
@@ -131,8 +132,8 @@ func (p *PriceService) GetMultiplePrices(ctx context.Context, symbols []string) 
 	}
 
 	var payload map[string]struct {
-		USD       float64 `json:"usd"`
-		USDChange float64 `json:"usd_24h_change"`
+		USD       float64  `json:"usd"`
+		USDChange *float64 `json:"usd_24h_change"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return result, err
@@ -140,8 +141,11 @@ func (p *PriceService) GetMultiplePrices(ctx context.Context, symbols []string) 
 
 	for _, sym := range missingSyms {
 		cgID := symbolToCoingeckoID[sym]
-		if item, ok := payload[cgID]; ok {
-			cp := CoinPrice{Symbol: sym, USD: item.USD, Change24hPct: item.USDChange}
+		if item, ok := payload[cgID]; ok && item.USD > 0 {
+			cp := CoinPrice{Symbol: sym, USD: item.USD, HasChange: item.USDChange != nil}
+			if cp.HasChange {
+				cp.Change24hPct = *item.USDChange
+			}
 			result[sym] = cp
 			if encoded, err := json.Marshal(cp); err == nil {
 				p.cache.Set("price:spot:"+sym, string(encoded), p.spotCacheTTL)

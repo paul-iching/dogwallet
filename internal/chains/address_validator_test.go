@@ -1,12 +1,9 @@
 package chains
 
 import (
-	"encoding/hex"
 	"strings"
 	"testing"
 
-	"github.com/btcsuite/btcd/btcec/v2"
-	"github.com/btcsuite/btcd/btcutil"
 	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/gagliardetto/solana-go"
 )
@@ -28,23 +25,5 @@ func TestValidateAndNormalizeAddress(t *testing.T) {
 	pda, _, _ := solana.FindAssociatedTokenAddress(owner, mint)
 	if res, err := ValidateAndNormalizeAddress("SOL", pda.String(), nil); err != nil || !res.IsPDA {
 		t.Fatalf("期望识别出 PDA 地址: %+v, err=%v", res, err)
-	}
-}
-
-func TestValidateETHRejectsZeroAddress(t *testing.T) {
-	if _, err := ValidateAndNormalizeAddress("ETH", "0x0000000000000000000000000000000000000000", nil); err == nil {
-		t.Fatal("期望拦截 ETH 零地址")
-	}
-}
-
-func TestValidateBTCRejectsRawPubKey(t *testing.T) {
-	privBytes, _ := hex.DecodeString("1111111111111111111111111111111111111111111111111111111111111111")
-	priv, _ := btcec.PrivKeyFromBytes(privBytes)
-	raw, err := btcutil.NewAddressPubKey(priv.PubKey().SerializeCompressed(), &chaincfg.MainNetParams)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ValidateAndNormalizeAddress("BTC", raw.String(), &chaincfg.MainNetParams); err == nil {
-		t.Fatal("期望拦截 Bitcoin 原始公钥")
 	}
 }

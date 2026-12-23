@@ -9,7 +9,6 @@ import (
 	"io"
 	"math/big"
 	"strings"
-	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -30,7 +29,7 @@ type TypedDataPreview struct {
 
 func ParseSignTypedDataV4Params(rawParams json.RawMessage, expectedSignerHex string, expectedChainID uint64) (*apitypes.TypedData, *TypedDataPreview, error) {
 	var rawTuple []json.RawMessage
-	if err := json.Unmarshal(rawParams, &rawTuple); err != nil || len(rawTuple) < 2 {
+	if err := json.Unmarshal(rawParams, &rawTuple); err != nil || len(rawTuple) != 2 {
 		return nil, nil, errors.New("eth_signTypedData_v4 参数格式无效")
 	}
 	var reqAddr string
@@ -52,6 +51,8 @@ func ParseSignTypedDataV4Params(rawParams json.RawMessage, expectedSignerHex str
 	if !json.Valid(tdBytes) {
 		return nil, nil, errors.New("无效的签名数据")
 	}
+	// go-ethereum decodes unquoted numbers in message fields as float64.
+	// Require large integers to be decimal/hex strings to preserve every digit.
 	decoder := json.NewDecoder(bytes.NewReader(tdBytes))
 	decoder.UseNumber()
 	for {
@@ -69,7 +70,6 @@ func ParseSignTypedDataV4Params(rawParams json.RawMessage, expectedSignerHex str
 			}
 		}
 	}
-
 	var td apitypes.TypedData
 	if err := json.Unmarshal(tdBytes, &td); err != nil {
 		return nil, nil, err
@@ -129,7 +129,6 @@ func ParseSignTypedDataV4Params(rawParams json.RawMessage, expectedSignerHex str
 func SignTypedDataV4(typedData *apitypes.TypedData, privHex string) (string, error) {
 	return signTypedData(typedData, privHex, "")
 }
-
 func signTypedData(typedData *apitypes.TypedData, privHex, owner string) (string, error) {
 	digest, _, err := apitypes.TypedDataAndHash(*typedData)
 	if err != nil {
@@ -158,7 +157,7 @@ func signTypedData(typedData *apitypes.TypedData, privHex, owner string) (string
 }
 
 func (c *Client) HandleSignTypedDataV4(req SignRequestEvent, expectedSignerHex, privHex string) (string, error) {
-	if err := ReviewSignRequest(req, expectedSignerHex, time.Now()); err != nil || req.Method != "eth_signTypedData_v4" {
+	if _, _, e := c.Review(req, expectedSignerHex); e != nil || req.Method != "eth_signTypedData_v4" {
 		return "", errors.New("无法验证结构化签名请求")
 	}
 	td, _, err := ParseSignTypedDataV4Params(req.RawParams, expectedSignerHex, req.ChainID)

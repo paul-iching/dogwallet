@@ -17,9 +17,6 @@ func TestDefaultConfigValues(t *testing.T) {
 	if cfg.Services.TxTrackerIntervalSeconds != 6 {
 		t.Fatalf("expected default tracker interval 6s, got %d", cfg.Services.TxTrackerIntervalSeconds)
 	}
-	if cfg.UI.Theme != "dark_slate" {
-		t.Fatalf("expected default theme dark_slate, got %s", cfg.UI.Theme)
-	}
 }
 
 func TestLoadPartialConfigAndEnvOverride(t *testing.T) {
@@ -99,5 +96,19 @@ func TestRootConfigJSONIsValid(t *testing.T) {
 	}
 	if len(cfg.Networks.EVMChains) < 3 {
 		t.Fatalf("expected at least 3 EVM chains in root config.json, got %d", len(cfg.Networks.EVMChains))
+	}
+}
+
+func TestThemeDefaultsAndFallback(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.UI.Theme != "dark_slate" {
+		t.Fatal("unexpected default", cfg.UI.Theme)
+	}
+	for input, want := range map[string]string{"": "dark_slate", "forest_neon": "dark_slate", "unknown": "dark_slate", "light_clean": "light_clean"} {
+		cfg.UI.Theme = input
+		cfg.Normalize()
+		if cfg.UI.Theme != want {
+			t.Errorf("theme %q became %q, want %q", input, cfg.UI.Theme, want)
+		}
 	}
 }

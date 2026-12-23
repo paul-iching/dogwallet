@@ -5,13 +5,15 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"time"
+	"sync/atomic"
+
+	"github.com/egoist/mygo"
+	native "github.com/egoist/mygo/ui"
 
 	"dogwallet/internal/chains/btc"
 	"dogwallet/internal/chains/evm"
 	"dogwallet/internal/chains/sol"
 	"dogwallet/internal/config"
-	"dogwallet/internal/income"
 	"dogwallet/internal/infra"
 	"dogwallet/internal/ui"
 	"dogwallet/internal/ui/i18n"
@@ -19,13 +21,11 @@ import (
 	"dogwallet/internal/ui/theme"
 	"dogwallet/internal/vault"
 	"dogwallet/internal/wc"
-	"github.com/egoist/mygo"
-	mygui "github.com/egoist/mygo/ui"
 )
 
 var (
 	Version   = "v1.0.0"
-	BuildTime = "2026-12-21"
+	BuildTime = "2026-12-11"
 )
 
 func main() {
@@ -68,33 +68,32 @@ func main() {
 		ChartCacheTTL: cfg.Services.ChartCacheTTL(),
 	})
 	historyView := pages.NewHistoryView(vaultMgr, evmSvc, rpcPool)
-	btcBase := ""
-	if len(cfg.Networks.BTCMempoolAPIs) > 0 {
-		btcBase = cfg.Networks.BTCMempoolAPIs[0]
-	}
-	incomeScan := income.NewScanner(cacheDB, rpcPool, btcBase)
 
+	var window atomic.Pointer[mygo.Window]
 	var walletApp *ui.WalletApp
-	var win *mygo.Window
 
-	mempoolPrimaryURL := btcBase
-	tracker := infra.NewTxTracker(rpcPool, mempoolPrimaryURL, func(ev infra.TxUpdateEvent) {
-		_ = cacheDB.UpdateTransactionStatus(ev.Hash, string(ev.NewStatus))
+	mempoolPrimaryURL := ""
+	if len(cfg.Networks.BTCMempoolAPIs) > 0 {
+		mempoolPrimaryURL = cfg.Networks.BTCMempoolAPIs[0]
+	}
+	tracker := infra.NewTxTracker(rpcPool, mempoolPrimaryURL, func(ev infra.TxUpdateEvent) error {
+		if err := cacheDB.UpdateTransactionStatus(ev.Hash, string(ev.NewStatus)); err != nil {
+			return err
+		}
 		if walletApp != nil {
 			walletApp.OnTxStatusUpdated(ev)
 		}
+		return nil
 	})
 	if pendingTxs, err := cacheDB.ListAllPendingTransactions(); err == nil {
 		for _, tx := range pendingTxs {
 			tracker.Track(infra.TrackedTx{
-				Hash: tx.Hash, Chain: tx.Chain, ChainID: tx.ChainID,
+				AccountID: tx.AccountID, Hash: tx.Hash, Chain: tx.Chain, ChainID: tx.ChainID,
 				FromAddress: tx.FromAddress, Nonce: tx.Nonce,
 				FirstInput: tx.FirstInput, CreatedAt: tx.CreatedAt,
 			})
 		}
 	}
-	tracker.Start(cfg.Services.TxTrackerInterval())
-	defer tracker.Stop()
 
 	wcClient, err := wc.NewClientWithRelay(
 		cfg.WalletConnect.ProjectID,
@@ -110,15 +109,6 @@ func main() {
 			}
 		},
 	)
-	if err != nil {
-		log.Printf("WalletConnect 初始化失败（请检查 walletconnect.project_id 或 WC_PROJECT_ID）: %v", err)
-	} else {
-		go func() {
-			if connErr := wcClient.Connect(context.Background()); connErr != nil {
-				log.Printf("WalletConnect Relay 连接失败: %v", connErr)
-			}
-		}()
-	}
 
 	defaultPrefs := pages.UserPreferences{
 		Theme:           theme.ThemeID(cfg.UI.Theme),
@@ -139,41 +129,27 @@ func main() {
 		History:               historyView,
 		DefaultPrefs:          &defaultPrefs,
 		MarketRefreshInterval: cfg.UI.MarketRefreshInterval(),
-		IncomeScan:            incomeScan,
 		RenderHook: func() {
-			if win != nil {
-				win.Invalidate()
+			if w := window.Load(); w != nil {
+				w.Invalidate()
 			}
 		},
 	})
-	historyView.SetRenderHook(func() {
-		if win != nil {
-			win.Invalidate()
-		}
-	})
 
-	go func() {
-		ticker := time.NewTicker(2 * time.Minute)
-		for range ticker.C {
-			accs := vaultMgr.GetAccounts()
-			if len(accs) == 0 {
-				continue
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-			_ = incomeScan.SyncAccount(ctx, accs[0], accs[0].ActiveBTCAddress())
-			cancel()
-		}
-	}()
-
+	tracker.Start(cfg.Services.TxTrackerInterval())
+	defer tracker.Stop()
+	if err == nil {
+		// Persistent SQLite sessions cannot authenticate peer identity or keys.
+		go func() { _ = wcClient.Connect(context.Background()) }()
+	}
 	mygo.App.WhenReady(func() {
-		win = mygo.NewWindow(mygo.WindowOptions{
-			Title:  fmt.Sprintf("%s (%s)", cfg.App.WindowTitle, Version),
-			Width:  cfg.App.WindowWidth,
-			Height: cfg.App.WindowHeight,
-			Content: mygui.View(func(c *mygui.Context) {
-				walletApp.Render(c)
-			}),
-		})
+		window.Store(mygo.NewWindow(mygo.WindowOptions{
+			Title: fmt.Sprintf("%s (%s)", cfg.App.WindowTitle, Version),
+			Width: cfg.App.WindowWidth, Height: cfg.App.WindowHeight,
+			Content: native.View(walletApp.Render),
+		}))
 	})
-	mygo.App.Run()
+	if err := mygo.App.Run(); err != nil {
+		log.Fatalf("MyGo 运行异常退出: %v", err)
+	}
 }

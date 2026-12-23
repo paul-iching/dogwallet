@@ -1,29 +1,60 @@
 package infra
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
-func TestComputeYieldCurveMatchesSpecExample(t *testing.T) {
-	marks := []PortfolioMark{
-		{ETHQty: 1, ETHUSD: 100, CreatedAt: 1},
-		{ETHQty: 3, ETHUSD: 100, CreatedAt: 2},
-		{ETHQty: 3, ETHUSD: 110, CreatedAt: 3},
-		{ETHQty: 1, ETHUSD: 110, CreatedAt: 4},
-		{ETHQty: 1, ETHUSD: 105, CreatedAt: 5},
+func TestDepositsAndMarks(t *testing.T) {
+	c, e := NewCacheDB(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
 	}
-	pts := ComputeYieldCurve(marks)
-	if len(pts) != 5 {
-		t.Fatalf("len=%d", len(pts))
+	now := time.Now().Unix()
+	tx := TransactionRecord{AccountID: "sender", Chain: "ETH", ChainID: 1, Hash: "abc", Direction: "out", Status: "pending", CreatedAt: now}
+	if e = c.UpsertTransaction(tx); e != nil {
+		t.Fatal(e)
 	}
-	if pts[0].YieldUSD != 0 || pts[1].YieldUSD != 0 {
-		t.Fatalf("transfers should not create yield, got %+v", pts)
+	tx.AccountID = "receiver"
+	a := Deposit{tx, "native"}
+	b := Deposit{tx, "log:1"}
+	if n, e := c.SaveDeposits([]Deposit{a, b, a}); n != 2 || e != nil {
+		t.Fatal(n, e)
 	}
-	if pts[2].YieldUSD != 30 {
-		t.Fatalf("expected 30 after price rise, got %v", pts[2].YieldUSD)
+	if n, e := c.SaveDeposits([]Deposit{a, b}); n != 0 || e != nil {
+		t.Fatal(n, e)
 	}
-	if pts[3].YieldUSD != 30 {
-		t.Fatalf("expected 30 after outflow, got %v", pts[3].YieldUSD)
+	for _, tc := range []struct {
+		id, dir string
+		size    int
+	}{{"sender", "out", 1}, {"receiver", "in", 2}, {"other", "", 0}} {
+		list, e := c.ListTransactionsByAccount(tc.id, 50, 0)
+		if e != nil || len(list) != tc.size {
+			t.Fatal(list, e)
+		}
+		for _, r := range list {
+			if r.Direction != tc.dir || r.AccountID != tc.id || tc.dir == "in" && r.Status != "confirmed" {
+				t.Fatal(r)
+			}
+		}
 	}
-	if pts[4].YieldUSD != 25 {
-		t.Fatalf("expected 25 after drop, got %v", pts[4].YieldUSD)
+	for i, h := range []Holding{{1, 100}, {3, 100}, {3, 110}, {1, 110}, {1, 105}} {
+		if e = c.SaveMark("a", Mark{Time: now - int64(4-i)*300, Items: map[string]Holding{"BTC": h, "SOL": {2, 10}}}); e != nil {
+			t.Fatal(e)
+		}
+	}
+	ms, e := c.Marks("a", 1)
+	if e != nil || len(ms) != 5 {
+		t.Fatal(ms, e)
+	}
+	pts := Performance(ms, "")
+	if pts[1].Gain != 0 || pts[2].Gain != 30 || pts[3].Gain != 30 || pts[4].Gain != 25 || pts[4].Value != 125 {
+		t.Fatal(pts)
+	}
+	if Performance(ms, "BTC")[4].Value != 105 {
+		t.Fatal("network filter")
+	}
+	if m, e := c.Marks("b", 1); e != nil || len(m) != 0 {
+		t.Fatal("account isolation")
 	}
 }

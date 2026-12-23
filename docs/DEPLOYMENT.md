@@ -20,7 +20,7 @@
 1. 命令行参数：`-config /path/to/config.json`
 2. 环境变量：`DOGWALLET_CONFIG=/path/to/config.json`
 3. 当前工作目录：`./config.json`
-4. 数据目录：`~/.dogwallet-native/config.json`（或配置的 `app.data_dir` 下）
+4. 数据目录：`~/.gg-rc6/config.json`（或配置的 `app.data_dir` 下）
 
 > 说明：`config.json` 支持**局部配置**，仅需填写需要覆盖的字段，其余字段自动使用内置默认值。
 
@@ -28,7 +28,7 @@
 
 | 配置段 | 字段 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `app` | `data_dir` | `~/.dogwallet-native` | 密钥库与 SQLite 数据库存储目录（支持 `~`） |
+| `app` | `data_dir` | `~/.gg-rc6` | 密钥库与 SQLite 数据库存储目录（支持 `~`） |
 | `app` | `window_title` | `DogWallet` | 桌面窗口标题前缀 |
 | `app` | `window_width` / `window_height` | `460` / `760` | 初始窗口尺寸（像素） |
 | `ui` | `theme` | `dark_slate` | 极客暗灰。可选 `light_clean`。已停用的主题自动回退到默认值 |
@@ -99,10 +99,10 @@ make build-linux
 
 ## 5. 运行目录与数据备份
 
-运行后在 `app.data_dir`（默认 `~/.dogwallet-native/`，Windows 为 `%USERPROFILE%\.dogwallet-native\`）下会生成以下文件：
+运行后在 `app.data_dir`（默认 `~/.gg-rc6/`，Windows 为 `%USERPROFILE%\.gg-rc6\`）下会生成以下文件：
 - `wallet-store.json`：AES-256-GCM 加密的助记词与私钥库（**核心资产文件，务必妥善备份**）。
 - `.vault-ratelimit.json`：密码错误限流状态文件。
-- `DOGWALLET_cache.db`（及 `-wal`/`-shm`）：SQLite 本地缓存、交易历史、地址簿、EVM 链配置与用户偏好。
+- `cache.db`（及 `-wal`/`-shm`）：SQLite 本地缓存、交易历史、地址簿、EVM 链配置与用户偏好。
 - `config.json`（可选）：用户放置于数据目录下的配置文件。
 
 ---

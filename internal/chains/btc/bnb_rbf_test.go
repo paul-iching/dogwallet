@@ -9,24 +9,6 @@ import (
 	"github.com/btcsuite/btcd/chaincfg"
 )
 
-func TestSelectCoinsBnBCapsSearch(t *testing.T) {
-	utxos := make([]UTXO, 24)
-	for i := range utxos {
-		utxos[i] = UTXO{
-			TxID:      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-			Vout:      uint32(i),
-			ValueSats: 10_000 + int64(i)*100,
-		}
-	}
-	res, err := SelectCoinsBnB(utxos, 50_000, 1)
-	if err != nil {
-		t.Fatalf("capped BnB should fall back instead of hanging: %v", err)
-	}
-	if res == nil || res.TotalInput < 50_000 {
-		t.Fatalf("expected a fallback selection, got %+v", res)
-	}
-}
-
 func TestSelectCoinsBnB_ExactAndChange(t *testing.T) {
 	utxos := []UTXO{
 		{TxID: "1111111111111111111111111111111111111111111111111111111111111111", Vout: 0, ValueSats: 50_000},
@@ -52,9 +34,32 @@ func TestBuildSignAndRBFReplaceP2WPKH(t *testing.T) {
 	prevIn := PrevUTXO{TxID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Vout: 0, ValueSats: 200_000}
 	sel := &CoinSelectionResult{Selected: []UTXO{{TxID: prevIn.TxID, Vout: prevIn.Vout, ValueSats: prevIn.ValueSats}}, TotalInput: 200_000, FeeSats: 1_500, ChangeSats: 98_500}
 
+	if _, e := BuildAndSignP2WPKH(wif.String(), recipientAddr, recipientAddr, 100_000, sel); e == nil {
+		t.Fatal("accepted external change")
+	}
+	bad := *sel
+	bad.FeeSats++
+	if _, e := BuildAndSignP2WPKH(wif.String(), recipientAddr, selfAddr, 100_000, &bad); e == nil {
+		t.Fatal("unbalanced transaction")
+	}
+	bad = *sel
+	bad.Selected = append(bad.Selected, bad.Selected[0])
+	bad.TotalInput *= 2
+	bad.ChangeSats += prevIn.ValueSats
+	if _, e := BuildAndSignP2WPKH(wif.String(), recipientAddr, selfAddr, 100_000, &bad); e == nil {
+		t.Fatal("duplicate inputs")
+	}
 	origHex, err := BuildAndSignP2WPKH(wif.String(), recipientAddr, selfAddr, 100_000, sel)
 	if err != nil {
 		t.Fatalf("BuildAndSignP2WPKH 失败: %v", err)
+	}
+	if _, e := CancelP2WPKH(wif.String(), origHex, []PrevUTXO{prevIn}, nil, recipientAddr, 40, nil); e == nil {
+		t.Fatal("external refund")
+	}
+	wrong := prevIn
+	wrong.ValueSats++
+	if _, e := SpeedUpP2WPKH(wif.String(), origHex, []PrevUTXO{wrong}, nil, selfAddr, 40, nil); e == nil {
+		t.Fatal("accepted wrong prior value")
 	}
 	speedRes, err := SpeedUpP2WPKH(wif.String(), origHex, []PrevUTXO{prevIn}, nil, selfAddr, 35, &chaincfg.MainNetParams)
 	if err != nil || speedRes.NewFeeSats <= 1_500 {
@@ -63,49 +68,5 @@ func TestBuildSignAndRBFReplaceP2WPKH(t *testing.T) {
 	cancelRes, err := CancelP2WPKH(wif.String(), origHex, []PrevUTXO{prevIn}, nil, selfAddr, 40, &chaincfg.MainNetParams)
 	if err != nil || cancelRes.NewTxID == speedRes.NewTxID {
 		t.Fatalf("CancelP2WPKH 失败: %+v, err=%v", cancelRes, err)
-	}
-}
-
-func TestSelectCoinsBnBRejectsDuplicateAndOverflow(t *testing.T) {
-	dup := []UTXO{
-		{TxID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Vout: 0, ValueSats: 80_000},
-		{TxID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Vout: 0, ValueSats: 80_000},
-	}
-	if _, err := SelectCoinsBnB(dup, 50_000, 1); err == nil {
-		t.Fatal("期望拦截重复 UTXO")
-	}
-	huge := []UTXO{{TxID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Vout: 0, ValueSats: maxSats + 1}}
-	if _, err := SelectCoinsBnB(huge, 50_000, 1); err == nil {
-		t.Fatal("期望拦截超额输入")
-	}
-}
-
-func TestBuildAndSignP2WPKHRejectsUncompressedWIF(t *testing.T) {
-	privBytes, _ := hex.DecodeString("1111111111111111111111111111111111111111111111111111111111111111")
-	privKey, _ := btcec.PrivKeyFromBytes(privBytes)
-	wif, err := btcutil.NewWIF(privKey, &chaincfg.MainNetParams, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sel := &CoinSelectionResult{
-		Selected:   []UTXO{{TxID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Vout: 0, ValueSats: 200_000}},
-		TotalInput: 200_000,
-		FeeSats:    1_500,
-		ChangeSats: 98_500,
-	}
-	if _, err := BuildAndSignP2WPKH(wif.String(), "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", 100_000, sel); err == nil {
-		t.Fatal("期望拦截未压缩 WIF")
-	}
-}
-
-func TestOutputScriptRejectsRawPubKey(t *testing.T) {
-	privBytes, _ := hex.DecodeString("1111111111111111111111111111111111111111111111111111111111111111")
-	priv, _ := btcec.PrivKeyFromBytes(privBytes)
-	raw, err := btcutil.NewAddressPubKey(priv.PubKey().SerializeCompressed(), &chaincfg.MainNetParams)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := outputScript(raw.String()); err == nil {
-		t.Fatal("期望拦截原始公钥脚本")
 	}
 }

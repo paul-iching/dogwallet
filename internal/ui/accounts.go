@@ -7,69 +7,61 @@ import (
 	"dogwallet/internal/ui/pages"
 )
 
-func (a *WalletApp) lastAccountLocked() model.AccountMeta {
-	return ResolveAccount(a.Accounts, a.Prefs.LastAccountID)
-}
+const lastAccountKey = "wallet:last-account:v1"
 
-func (a *WalletApp) rememberAccountLocked(id string) {
-	if id == "" {
-		return
-	}
-	a.Prefs.LastAccountID = id
+// The cache is only a preference. Resolve it against the verified vault.
+func (a *WalletApp) lastAccountLocked() model.AccountMeta {
 	if a.cacheDB != nil {
-		pages.SaveUserPreferences(a.cacheDB, a.Prefs)
+		if id, ok := a.cacheDB.Get(lastAccountKey); ok {
+			for _, acc := range a.Accounts {
+				if acc.ID == id {
+					return acc
+				}
+			}
+		}
 	}
+	return a.Accounts[0]
 }
 
 func (a *WalletApp) switchAccount(id string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.Unlocked || a.SendState.Submitting || a.WCState.PendingProposal != nil || a.WCState.PendingSignReq != nil {
+	if !a.Unlocked || (a.Page != "accounts" && a.Page != "add-account") ||
+		a.SendState.Submitting || a.WCState.PendingProposal != nil || a.WCState.PendingSignReq != nil {
 		return
 	}
-	if a.Page != "accounts" && a.Page != "add-account" {
-		return
-	}
-	if a.Page == "add-account" && a.vaultMgr != nil {
+	if a.Page == "add-account" {
 		a.Accounts = a.vaultMgr.GetAccounts()
 	}
 	for _, acc := range a.Accounts {
-		if acc.ID != id {
+		if id != acc.ID {
 			continue
 		}
+		key := a.networkKey
 		a.GlobalToast = ""
 		a.loadAccountDataLocked(acc)
-		a.rememberAccountLocked(acc.ID)
-		a.Page = "dashboard"
+		if key != "" {
+			a.selectNetworkLocked(key)
+		}
+		if a.cacheDB != nil {
+			a.cacheDB.Set(lastAccountKey, id, 100*365*24*time.Hour)
+		}
 		return
 	}
 }
 
-func (a *WalletApp) clearAccountInputsLocked() {
-	a.accountQuery = ""
-	a.addAccount = pages.AddAccountState{Kind: "private_key", Chain: "ETH"}
-	a.ImportState = pages.ImportWalletState{Mode: "mnemonic", Chain: "ETH"}
-}
-
-func (a *WalletApp) clearSensitiveLocked() {
-	a.UnlockPwd = ""
-	a.TotalUSD = 0
-	a.preflight = nil
-	a.SecurityState = pages.SecurityPageState{}
-	a.SendState = SendFormState{Chain: "ETH", AssetSymbol: "NATIVE", GasTier: "standard", FeeRateSatVB: "20"}
-	a.CreateState = pages.CreateWalletState{}
-	a.clearAccountInputsLocked()
-	a.GlobalToast = ""
-	a.WCState.URIInput = ""
-	a.WCState.SignPassword = ""
-	a.WCState.PendingProposal = nil
-	a.WCState.PendingSignReq = nil
-	a.NativeBal = make(map[string]float64)
-	if a.HistoryView != nil {
-		a.HistoryView.ClearInMemory()
+func (a *WalletApp) closeAccounts() {
+	a.mu.Lock()
+	origin := a.accountOrigin
+	a.mu.Unlock()
+	if origin == "settings" {
+		a.setPage("settings")
+		return
 	}
+	a.returnHome()
 }
 
-func (a *WalletApp) noteUserActivity() {
-	a.LastActivity.Store(time.Now().Unix())
+func (a *WalletApp) clearAccountInputsLocked() {
+	a.accountName, a.accountQuery, a.accountOrigin = "", "", ""
+	a.ImportState = pages.ImportWalletState{Mode: "mnemonic", Chain: "ETH"}
 }

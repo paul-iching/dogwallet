@@ -3,13 +3,18 @@ package evm
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"math/big"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ethereum/go-ethereum"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+
 	"github.com/ethereum/go-ethereum/ethclient/simulated"
 )
 
@@ -32,11 +37,10 @@ func newSimTestEnv(t *testing.T) *simTestEnv {
 	backend := simulated.NewBackend(types.GenesisAlloc{senderAddr: {Balance: initialBalance}})
 	t.Cleanup(func() { _ = backend.Close() })
 
-	cli := backend.Client()
-	chainID, _ := cli.ChainID(context.Background())
+	chainID, _ := backend.Client().ChainID(context.Background())
 
 	return &simTestEnv{
-		backend: backend, client: cli,
+		backend: backend, client: backend.Client(),
 		privHex:    hex.EncodeToString(crypto.FromECDSA(privKey)),
 		senderAddr: senderAddr, recipient: recipientAddr, chainID: chainID,
 	}
@@ -60,7 +64,39 @@ func TestSpeedUpAndCancel_Integration(t *testing.T) {
 	env := newSimTestEnv(t)
 	ctx := context.Background()
 
+	// Geth may still be indexing genesis. Do not mistake that state for a missing receipt.
+	env.backend.Commit()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		_, err := env.client.TransactionReceipt(ctx, common.Hash{})
+		if errors.Is(err, ethereum.NotFound) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	origHash := env.sendPendingETH(t, 0, big.NewInt(1e18), big.NewInt(1e9), big.NewInt(20e9))
+	id := env.chainID.Uint64()
+	if _, err := PrepareReplacement(ctx, env.client, origHash.Hex(), env.senderAddr.Hex(), id+1, false); err == nil {
+		t.Fatal("accepted wrong chain")
+	}
+	if _, err := PrepareReplacement(ctx, env.client, origHash.Hex(), env.recipient.Hex(), id, false); err == nil {
+		t.Fatal("accepted wrong owner")
+	}
+	plan, err := PrepareReplacement(ctx, env.client, origHash.Hex(), env.senderAddr.Hex(), id, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := errors.New("record unavailable")
+	if _, err = plan.Submit(ctx, env.client, env.privHex, func(string) error { return blocked }); !errors.Is(err, blocked) {
+		t.Fatalf("expected persistence veto, got %v", err)
+	}
+	plan.expires = time.Now().Add(-time.Second)
+	if _, err = plan.Submit(ctx, env.client, env.privHex, nil); err == nil {
+		t.Fatal("accepted expired plan")
+	}
 	bumpRes, err := SpeedUpTransaction(ctx, env.client, env.privHex, origHash.Hex())
 	if err != nil {
 		t.Fatalf("SpeedUpTransaction 失败: %v", err)
@@ -84,29 +120,4 @@ func TestSpeedUpAndCancel_Integration(t *testing.T) {
 	if _, err := SpeedUpTransaction(ctx, env.client, env.privHex, cancelRes.NewTxHash); err == nil || !strings.Contains(err.Error(), "已上链确认") {
 		t.Fatalf("期望拦截已确认交易: %v", err)
 	}
-}
-
-func TestSpeedUpRejectsWrongSignerAndChain(t *testing.T) {
-	env := newSimTestEnv(t)
-	ctx := context.Background()
-	origHash := env.sendPendingETH(t, 0, big.NewInt(1e18), big.NewInt(1e9), big.NewInt(20e9))
-
-	other, _ := crypto.HexToECDSA("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-	if _, err := SpeedUpTransaction(ctx, env.client, hex.EncodeToString(crypto.FromECDSA(other)), origHash.Hex()); err == nil {
-		t.Fatal("期望拦截非原发送者")
-	}
-
-	wrapped := mismatchChainClient{ethTxClient: env.client, id: big.NewInt(1)}
-	if _, err := SpeedUpTransaction(ctx, wrapped, env.privHex, origHash.Hex()); err == nil {
-		t.Fatal("期望拦截网络 ID 不匹配")
-	}
-}
-
-type mismatchChainClient struct {
-	ethTxClient
-	id *big.Int
-}
-
-func (m mismatchChainClient) ChainID(context.Context) (*big.Int, error) {
-	return m.id, nil
 }

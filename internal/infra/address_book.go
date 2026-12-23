@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"dogwallet/internal/chains"
+
 	"github.com/google/uuid"
 )
 
@@ -23,9 +24,10 @@ type ContactRecord struct {
 }
 
 type RecipientGuardReport struct {
-	MatchedContact  *ContactRecord
-	CrossChainAlert string
-	AddressWarning  string
+	NormalizedAddress string
+	MatchedContact    *ContactRecord
+	CrossChainAlert   string
+	AddressWarning    string
 }
 
 func (c *CacheDB) UpsertContact(rec ContactRecord) (*ContactRecord, string, error) {
@@ -130,7 +132,8 @@ func (c *CacheDB) InspectRecipientBeforeSend(currentChain string, currentChainID
 	}
 
 	report := &RecipientGuardReport{
-		AddressWarning: valRes.Warning,
+		AddressWarning:    valRes.Warning,
+		NormalizedAddress: valRes.Normalized,
 	}
 
 	c.mu.Lock()

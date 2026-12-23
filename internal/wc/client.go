@@ -14,11 +14,9 @@ import (
 	"io"
 	"math/big"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -31,9 +29,9 @@ import (
 const defaultRelayURL = "wss://relay.walletconnect.com"
 
 type SessionMeta struct {
-	Topic         string   `json:"topic"`
-	PairingTopic  string   `json:"pairing_topic"`
-	SymKeyHex     string   `json:"sym_key_hex"`
+	Topic        string `json:"topic"`
+	PairingTopic string `json:"pairing_topic"`
+
 	PeerName      string   `json:"peer_name"`
 	PeerURL       string   `json:"peer_url"`
 	PeerIcon      string   `json:"peer_icon"`
@@ -51,15 +49,14 @@ type ProposalEvent struct {
 }
 
 type SignRequestEvent struct {
+	ExpiresAt    time.Time
 	RequestID    int64
 	SessionTopic string
 	PeerName     string
-	PeerURL      string
 	ChainID      uint64
 	Method       string
 	RawParams    json.RawMessage
 	Summary      string
-	ReceivedAt   time.Time
 }
 
 type Client struct {
@@ -121,34 +118,11 @@ func (c *Client) Connect(ctx context.Context) error {
 		return err
 	}
 	c.mu.Lock()
+	conn.SetReadLimit(256 << 10)
 	c.conn = conn
 	c.mu.Unlock()
 	go c.readLoop()
 	return nil
-}
-
-func (c *Client) RestoreSessions(metas []SessionMeta) (int, error) {
-	now := time.Now().Unix()
-	count := 0
-	for _, m := range metas {
-		if m.Expiry <= now {
-			continue
-		}
-		symKey, err := hex.DecodeString(m.SymKeyHex)
-		if err != nil || len(symKey) != 32 {
-			continue
-		}
-		mc := m
-		c.mu.Lock()
-		c.topicKeys[m.Topic] = symKey
-		c.sessions[m.Topic] = &mc
-		c.mu.Unlock()
-		if err := c.relaySubscribe(m.Topic); err != nil {
-			return count, err
-		}
-		count++
-	}
-	return count, nil
 }
 
 func (c *Client) Pair(wcURI string) error {
@@ -160,14 +134,33 @@ func (c *Client) Pair(wcURI string) error {
 	if len(parts) != 2 || parts[1] != "2" {
 		return errors.New("仅支持 WalletConnect v2 (@2)")
 	}
-	symKey, err := hex.DecodeString(u.Query().Get("symKey"))
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(q["symKey"]) != 1 || len(parts[0]) != 64 || u.Fragment != "" {
+		return errors.New("无效的配对参数")
+	}
+	if _, err := hex.DecodeString(parts[0]); err != nil {
+		return errors.New("无效的配对主题")
+	}
+	symKey, err := hex.DecodeString(q.Get("symKey"))
 	if err != nil || len(symKey) != 32 {
 		return errors.New("URI symKey 无效")
 	}
 	c.mu.Lock()
+	if _, ok := c.topicKeys[parts[0]]; ok {
+		c.mu.Unlock()
+		clear(symKey)
+		return errors.New("该配对已存在")
+	}
 	c.topicKeys[parts[0]] = symKey
 	c.mu.Unlock()
-	return c.relaySubscribe(parts[0])
+	if err = c.relaySubscribe(parts[0]); err != nil {
+		c.mu.Lock()
+		delete(c.topicKeys, parts[0])
+		clear(symKey)
+		c.mu.Unlock()
+		return err
+	}
+	return nil
 }
 
 func (c *Client) ApproveSession(prop ProposalEvent, ethAddress string, chainIDs []uint64) (*SessionMeta, error) {
@@ -225,14 +218,16 @@ func (c *Client) ApproveSession(prop ProposalEvent, ethAddress string, chainIDs 
 		"params": map[string]any{
 			"relay":      map[string]string{"protocol": "irn"},
 			"controller": map[string]any{"publicKey": walletPubHex, "metadata": map[string]any{"name": "DogWallet Native", "url": "https://dogwallet.local"}},
-			"namespaces": map[string]any{"eip155": map[string]any{"chains": caipChains, "accounts": caipAccounts, "methods": []string{"eth_sendTransaction", "personal_sign", "eth_signTypedData_v4"}, "events": []string{"chainChanged", "accountsChanged"}}},
+			"namespaces": map[string]any{"eip155": map[string]any{"chains": caipChains, "accounts": caipAccounts, "methods": []string{"personal_sign", "eth_signTypedData_v4"}, "events": []string{"chainChanged", "accountsChanged"}}},
 			"expiry":     expiry,
 		},
 	}
-	_ = c.publishEncrypted(sessionTopic, settleReq, 0, nil)
+	if err := c.publishEncrypted(sessionTopic, settleReq, 0, nil); err != nil {
+		return nil, err
+	}
 
 	meta := &SessionMeta{
-		Topic: sessionTopic, PairingTopic: prop.PairingTopic, SymKeyHex: hex.EncodeToString(sessionKey),
+		Topic: sessionTopic, PairingTopic: prop.PairingTopic,
 		PeerName: prop.ProposerName, PeerURL: prop.ProposerURL, ApprovedAccts: caipAccounts, Expiry: expiry,
 	}
 	c.mu.Lock()
@@ -260,9 +255,7 @@ func (c *Client) ListActiveSessions() []SessionMeta {
 	var out []SessionMeta
 	for _, s := range c.sessions {
 		if s.Expiry > now {
-			meta := *s
-			meta.SymKeyHex = ""
-			out = append(out, meta)
+			out = append(out, *s)
 		}
 	}
 	return out
@@ -279,18 +272,11 @@ func (c *Client) HandlePersonalSign(req SignRequestEvent, privHex string) (strin
 		return "", err
 	}
 	owner := crypto.PubkeyToAddress(ecdsaKey.PublicKey).Hex()
-	if req.PeerURL != "" {
-		if err := ReviewSignRequest(req, owner, time.Now()); err != nil {
-			return "", err
-		}
+	_, message, err := c.Review(req, owner)
+	if err != nil || req.Method != "personal_sign" {
+		return "", errors.New("无法验证消息签名请求")
 	}
-	msgBytes, err := personalMessage(req.RawParams, owner)
-	if err != nil {
-		return "", err
-	}
-	if !utf8.Valid(msgBytes) {
-		return "", errors.New("无法安全显示签名内容")
-	}
+	msgBytes := []byte(message)
 	digest := crypto.Keccak256Hash([]byte(fmt.Sprintf("\x19Ethereum Signed Message:\n%d", len(msgBytes))), msgBytes)
 	sig, err := crypto.Sign(digest.Bytes(), ecdsaKey)
 	if err != nil {
@@ -367,6 +353,8 @@ func (c *Client) readLoop() {
 func (c *Client) handleIncomingEnvelope(topic, b64Envelope string) {
 	c.mu.Lock()
 	symKey, ok := c.topicKeys[topic]
+	symKey = append([]byte(nil), symKey...)
+	defer clear(symKey)
 	sess := c.sessions[topic]
 	c.mu.Unlock()
 	if !ok {
@@ -385,8 +373,23 @@ func (c *Client) handleIncomingEnvelope(topic, b64Envelope string) {
 		return
 	}
 	switch rpcMsg.Method {
+	case "wc_sessionDelete":
+		if sess != nil {
+			c.mu.Lock()
+			delete(c.sessions, topic)
+			clear(c.topicKeys[topic])
+			delete(c.topicKeys, topic)
+			c.mu.Unlock()
+		}
 	case "wc_sessionPropose":
+		if sess != nil {
+			return
+		}
 		var p struct {
+			Required map[string]struct {
+				Chains  []string `json:"chains"`
+				Methods []string `json:"methods"`
+			} `json:"requiredNamespaces"`
 			Proposer struct {
 				PublicKey string `json:"publicKey"`
 				Metadata  struct {
@@ -396,9 +399,24 @@ func (c *Client) handleIncomingEnvelope(topic, b64Envelope string) {
 			} `json:"proposer"`
 		}
 		if json.Unmarshal(rpcMsg.Params, &p) == nil && c.onProposal != nil {
-			c.onProposal(ProposalEvent{ID: rpcMsg.ID, PairingTopic: topic, ProposerName: p.Proposer.Metadata.Name, ProposerURL: p.Proposer.Metadata.URL, ProposerPub: p.Proposer.PublicKey})
+			var chains []string
+			for ns, required := range p.Required {
+				if ns != "eip155" {
+					chains = append(chains, ns)
+				}
+				chains = append(chains, required.Chains...)
+				for _, method := range required.Methods {
+					if method != "personal_sign" && method != "eth_signTypedData_v4" {
+						chains = append(chains, "unsupported")
+					}
+				}
+			}
+			c.onProposal(ProposalEvent{RequiredChains: chains, ID: rpcMsg.ID, PairingTopic: topic, ProposerName: p.Proposer.Metadata.Name, ProposerURL: p.Proposer.Metadata.URL, ProposerPub: p.Proposer.PublicKey})
 		}
 	case "wc_sessionRequest":
+		if sess == nil || sess.Expiry <= time.Now().Unix() {
+			return
+		}
 		var req struct {
 			ChainID string `json:"chainId"`
 			Request struct {
@@ -407,21 +425,15 @@ func (c *Client) handleIncomingEnvelope(topic, b64Envelope string) {
 			} `json:"request"`
 		}
 		if json.Unmarshal(rpcMsg.Params, &req) == nil && c.onSignRequest != nil {
-			var cid uint64 = 1
-			if parts := strings.Split(req.ChainID, ":"); len(parts) == 2 {
-				cid, _ = strconv.ParseUint(parts[1], 10, 64)
-			}
+			cid := chainNumber(req.ChainID)
 			peer := "Unknown DApp"
-			peerURL := ""
 			if sess != nil {
 				peer = sess.PeerName
-				peerURL = sess.PeerURL
 			}
 			c.onSignRequest(SignRequestEvent{
-				RequestID: rpcMsg.ID, SessionTopic: topic, PeerName: peer, PeerURL: peerURL, ChainID: cid,
+				ExpiresAt: time.Now().Add(2 * time.Minute), RequestID: rpcMsg.ID, SessionTopic: topic, PeerName: peer, ChainID: cid,
 				Method: req.Request.Method, RawParams: req.Request.Params,
-				Summary:    fmt.Sprintf("%s 请求执行 %s (ChainID=%d)", peer, req.Request.Method, cid),
-				ReceivedAt: time.Now(),
+				Summary: fmt.Sprintf("%s 请求执行 %s (ChainID=%d)", peer, req.Request.Method, cid),
 			})
 		}
 	}
@@ -430,6 +442,8 @@ func (c *Client) handleIncomingEnvelope(topic, b64Envelope string) {
 func (c *Client) publishEncrypted(topic string, payload any, envType byte, senderPub []byte) error {
 	c.mu.Lock()
 	symKey, ok := c.topicKeys[topic]
+	symKey = append([]byte(nil), symKey...)
+	defer clear(symKey)
 	c.mu.Unlock()
 	if !ok {
 		return errors.New("未找到会话密钥")
@@ -451,6 +465,9 @@ func (c *Client) sendJSON(v any) error {
 	defer c.mu.Unlock()
 	if c.conn == nil {
 		return errors.New("Relay 未连接")
+	}
+	if err := c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return err
 	}
 	return c.conn.WriteJSON(v)
 }
@@ -488,6 +505,11 @@ func decryptEnvelope(symKey []byte, b64Envelope string) ([]byte, error) {
 	offset := 1
 	if raw[0] == 0x01 {
 		offset += 32
+	} else if raw[0] != 0 {
+		return nil, errors.New("信封类型无效")
+	}
+	if len(raw) < offset+chacha20poly1305.NonceSize+chacha20poly1305.Overhead {
+		return nil, errors.New("信封长度不足")
 	}
 	aead, err := chacha20poly1305.New(symKey)
 	if err != nil {
