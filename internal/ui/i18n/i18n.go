@@ -31,7 +31,7 @@ var dictionaries = map[LangCode]map[string]string{
 		"nav.settings": "偏好设置", "wallet.create": "创建新 HD 钱包", "wallet.import": "导入已有钱包",
 		"wallet.unlock": "解锁钱包", "wallet.lock_now": "立即锁屏", "wallet.pwd_placeholder": "请输入解锁密码",
 		"settings.theme": "界面主题", "settings.language": "显示语言", "settings.auto_lock": "空闲自动锁屏（分钟）",
-		"theme.forest_neon": "深林荧光（默认）", "theme.dark_slate": "极客暗灰", "theme.light_clean": "清爽亮色",
+		"theme.dark_slate": "极客暗灰（默认）", "theme.light_clean": "清爽亮色",
 	},
 	LangZhTW: {
 		"app.title": "DogWallet 原生多鏈錢包", "nav.send": "發送", "nav.receive": "收款",
@@ -39,7 +39,7 @@ var dictionaries = map[LangCode]map[string]string{
 		"nav.settings": "偏好設定", "wallet.create": "建立新 HD 錢包", "wallet.import": "匯入已有錢包",
 		"wallet.unlock": "解鎖錢包", "wallet.lock_now": "立即鎖屏", "wallet.pwd_placeholder": "請輸入解鎖密碼",
 		"settings.theme": "介面主題", "settings.language": "顯示語言", "settings.auto_lock": "閒置自動鎖屏（分鐘）",
-		"theme.forest_neon": "深林螢光（預設）", "theme.dark_slate": "極客暗灰", "theme.light_clean": "清爽亮色",
+		"theme.dark_slate": "極客暗灰（預設）", "theme.light_clean": "清爽亮色",
 	},
 	LangEnUS: {
 		"app.title": "DogWallet Native", "nav.send": "Send", "nav.receive": "Receive",
@@ -47,7 +47,7 @@ var dictionaries = map[LangCode]map[string]string{
 		"nav.settings": "Settings", "wallet.create": "Create New HD Wallet", "wallet.import": "Import Existing Wallet",
 		"wallet.unlock": "Unlock Wallet", "wallet.lock_now": "Lock Now", "wallet.pwd_placeholder": "Enter wallet password",
 		"settings.theme": "Color Theme", "settings.language": "Language", "settings.auto_lock": "Auto-Lock Idle (min)",
-		"theme.forest_neon": "Forest Neon (Default)", "theme.dark_slate": "Dark Slate", "theme.light_clean": "Light Clean",
+		"theme.dark_slate": "Dark Slate (Default)", "theme.light_clean": "Light Clean",
 	},
 }
 

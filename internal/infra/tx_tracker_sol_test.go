@@ -32,4 +32,10 @@ func TestInterpretSOLSignatureStatus(t *testing.T) {
 	if msg == "" {
 		t.Fatal("expected confirmation message")
 	}
+
+	confirmedOnly := &solanarpc.SignatureStatusesResult{Slot: 41, ConfirmationStatus: solanarpc.ConfirmationStatusConfirmed}
+	status, _, done = interpretSOLSignatureStatus(confirmedOnly, now-1, now)
+	if done {
+		t.Fatalf("confirmed-but-not-finalized should stay pending, got %s", status)
+	}
 }

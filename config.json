@@ -6,7 +6,7 @@
     "window_height": 760
   },
   "ui": {
-    "theme": "forest_neon",
+    "theme": "dark_slate",
     "language": "zh-CN",
     "auto_lock_minutes": 5,
     "hide_balance": false,

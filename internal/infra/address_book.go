@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"dogwallet/internal/chains"
+	"github.com/google/uuid"
 )
 
 type ContactRecord struct {

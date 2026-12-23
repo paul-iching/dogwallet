@@ -29,9 +29,9 @@ const (
 
 // PriceServiceConfig configures endpoints, HTTP timeout, and cache TTLs for PriceService.
 type PriceServiceConfig struct {
-	BaseURL      string
-	Timeout      time.Duration
-	SpotCacheTTL time.Duration
+	BaseURL       string
+	Timeout       time.Duration
+	SpotCacheTTL  time.Duration
 	ChartCacheTTL time.Duration
 }
 

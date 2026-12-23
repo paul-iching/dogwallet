@@ -53,10 +53,12 @@ type SignRequestEvent struct {
 	RequestID    int64
 	SessionTopic string
 	PeerName     string
+	PeerURL      string
 	ChainID      uint64
 	Method       string
 	RawParams    json.RawMessage
 	Summary      string
+	ReceivedAt   time.Time
 }
 
 type Client struct {
@@ -400,13 +402,16 @@ func (c *Client) handleIncomingEnvelope(topic, b64Envelope string) {
 				cid, _ = strconv.ParseUint(parts[1], 10, 64)
 			}
 			peer := "Unknown DApp"
+			peerURL := ""
 			if sess != nil {
 				peer = sess.PeerName
+				peerURL = sess.PeerURL
 			}
 			c.onSignRequest(SignRequestEvent{
-				RequestID: rpcMsg.ID, SessionTopic: topic, PeerName: peer, ChainID: cid,
+				RequestID: rpcMsg.ID, SessionTopic: topic, PeerName: peer, PeerURL: peerURL, ChainID: cid,
 				Method: req.Request.Method, RawParams: req.Request.Params,
-				Summary: fmt.Sprintf("%s 请求执行 %s (ChainID=%d)", peer, req.Request.Method, cid),
+				Summary:    fmt.Sprintf("%s 请求执行 %s (ChainID=%d)", peer, req.Request.Method, cid),
+				ReceivedAt: time.Now(),
 			})
 		}
 	}

@@ -3,7 +3,7 @@
 ## 1. 环境要求
 
 ### 1.1 编译环境
-- **Go**：`1.24.0` 及以上（纯 Go 编译，要求 `CGO_ENABLED=0`）
+- **Go**：`1.27.3` 及以上（纯 Go 编译，要求 `CGO_ENABLED=0`）
 - **构建工具**：`make`、`bash`、`zip`、`tar`
 - **macOS Universal 打包（可选）**：仅在 macOS 宿主机存在 `lipo` 工具时生成 `universal` 安装包
 
@@ -31,7 +31,7 @@
 | `app` | `data_dir` | `~/.dogwallet-native` | 密钥库与 SQLite 数据库存储目录（支持 `~`） |
 | `app` | `window_title` | `DogWallet` | 桌面窗口标题前缀 |
 | `app` | `window_width` / `window_height` | `460` / `760` | 初始窗口尺寸（像素） |
-| `ui` | `theme` | `forest_neon` | 默认主题（`forest_neon` / `dark_slate` / `light_clean`） |
+| `ui` | `theme` | `dark_slate` | 极客暗灰。可选 `light_clean`。已停用的主题自动回退到默认值 |
 | `ui` | `language` | `zh-CN` | 默认语言（`zh-CN` / `zh-TW` / `en-US`） |
 | `ui` | `auto_lock_minutes` | `5` | 空闲自动锁屏时间（分钟，`0` 表示关闭） |
 | `ui` | `hide_balance` | `false` | 默认是否隐藏资产余额 |
@@ -102,14 +102,19 @@ make build-linux
 运行后在 `app.data_dir`（默认 `~/.dogwallet-native/`，Windows 为 `%USERPROFILE%\.dogwallet-native\`）下会生成以下文件：
 - `wallet-store.json`：AES-256-GCM 加密的助记词与私钥库（**核心资产文件，务必妥善备份**）。
 - `.vault-ratelimit.json`：密码错误限流状态文件。
-- `cache.db`（及 `-wal`/`-shm`）：SQLite 本地缓存、交易历史、地址簿、EVM 链配置与用户偏好。
+- `DOGWALLET_cache.db`（及 `-wal`/`-shm`）：SQLite 本地缓存、交易历史、地址簿、EVM 链配置与用户偏好。
 - `config.json`（可选）：用户放置于数据目录下的配置文件。
 
 ---
 
 ## 6. 常见问题排查
 
-1. **`missing go.sum entry` 报错**：首次拉取仓库后未生成 `go.sum`，在联网环境下对非 UI 包执行 `go test ./internal/...` 所用依赖已写入 `go.sum`。完整 `go mod tidy` 仍会因 `github.com/lobehub/lobe-mygo` 没有 `v0.1.0` 标签失败；桌面 UI 编译需要本地 RC6 的组件适配，或将依赖钉到实际存在的提交并改写 `internal/ui` 导入。
+1. **`missing go.sum entry` 报错**：首次拉取仓库后未生成 `go.sum`，在联网环境下执行 `go mod tidy` 即可解决。
 2. **WalletConnect 无法连接 Relay**：检查 `config.json` 中 `walletconnect.project_id` 是否有效，或通过环境变量 `WC_PROJECT_ID` 传入有效 Project ID。
 3. **EVM 链配置修改未生效**：`config.json` 中的 `networks.evm_chains` 仅在 SQLite 中尚无对应 `chain_id` 时写入；若需重置已保存链的 RPC，可在应用网络设置页面更新，或在备份后调整本地缓存库。
 4. **公网 RPC 或行情接口超时**：可在 `config.json` 的 `networks` 中配置私有/低延迟 RPC 节点列表，并适当调大 `services.price_timeout_seconds`。
+
+
+## 候选版验收
+
+请先阅读[安全评估与升级注意事项](SECURITY.md)。执行 `make release-check` 后按[发行验收表](RELEASE_READINESS.md)检查。面向测试人员的 macOS 包可通过 `MACOS_ADHOC=1 VERSION=v1.0.0-rc.6 make build-macos` 生成，本地临时签名仅用于完整性检查。

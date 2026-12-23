@@ -17,6 +17,9 @@ func TestDefaultConfigValues(t *testing.T) {
 	if cfg.Services.TxTrackerIntervalSeconds != 6 {
 		t.Fatalf("expected default tracker interval 6s, got %d", cfg.Services.TxTrackerIntervalSeconds)
 	}
+	if cfg.UI.Theme != "dark_slate" {
+		t.Fatalf("expected default theme dark_slate, got %s", cfg.UI.Theme)
+	}
 }
 
 func TestLoadPartialConfigAndEnvOverride(t *testing.T) {

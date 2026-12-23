@@ -175,3 +175,24 @@ func (s *Service) SignAndSendETH(
 	)
 	return txHash, err
 }
+
+func (s *Service) SignAndSendERC20(
+	ctx context.Context,
+	chainID uint64,
+	privHex, tokenHex, toHex string,
+	amount *big.Int,
+	tipCap, feeCap *big.Int,
+) (string, error) {
+	if !common.IsHexAddress(tokenHex) || !common.IsHexAddress(toHex) {
+		return "", errors.New("无效的代币或收款地址")
+	}
+	if amount == nil || amount.Sign() <= 0 {
+		return "", errors.New("转账数量必须大于 0")
+	}
+	to := common.HexToAddress(toHex)
+	data := make([]byte, 68)
+	copy(data[0:4], []byte{0xa9, 0x05, 0x9c, 0xbb})
+	copy(data[16:36], to.Bytes())
+	amount.FillBytes(data[36:68])
+	return s.SignAndSendETH(ctx, chainID, privHex, tokenHex, big.NewInt(0), tipCap, feeCap, data)
+}

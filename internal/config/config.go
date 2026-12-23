@@ -76,7 +76,7 @@ func DefaultConfig() AppConfig {
 			WindowHeight: 760,
 		},
 		UI: UISection{
-			Theme:                "forest_neon",
+			Theme:                "dark_slate",
 			Language:             "zh-CN",
 			AutoLockMinutes:      5,
 			HideBalance:          false,
@@ -207,7 +207,7 @@ func (c *AppConfig) Normalize() {
 	if c.App.WindowHeight <= 0 {
 		c.App.WindowHeight = def.App.WindowHeight
 	}
-	if strings.TrimSpace(c.UI.Theme) == "" {
+	if strings.TrimSpace(c.UI.Theme) == "" || c.UI.Theme == "forest_neon" {
 		c.UI.Theme = def.UI.Theme
 	}
 	if strings.TrimSpace(c.UI.Language) == "" {

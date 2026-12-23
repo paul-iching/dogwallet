@@ -144,6 +144,45 @@ func NewCacheDB(dataDir string) (*CacheDB, error) {
 		created_at          INTEGER NOT NULL
 	);
 	CREATE INDEX IF NOT EXISTS idx_wc_sessions_expiry ON wc_sessions(expiry);
+
+	CREATE TABLE IF NOT EXISTS receipts (
+		id           TEXT PRIMARY KEY,
+		account_id   TEXT NOT NULL,
+		chain        TEXT NOT NULL,
+		chain_id     INTEGER NOT NULL DEFAULT 0,
+		hash         TEXT NOT NULL,
+		asset        TEXT NOT NULL DEFAULT '',
+		amount       TEXT NOT NULL DEFAULT '',
+		from_address TEXT NOT NULL DEFAULT '',
+		to_address   TEXT NOT NULL DEFAULT '',
+		created_at   INTEGER NOT NULL,
+		UNIQUE(account_id, chain, chain_id, hash, asset)
+	);
+	CREATE INDEX IF NOT EXISTS idx_receipts_account ON receipts(account_id, created_at DESC);
+
+	CREATE TABLE IF NOT EXISTS bitcoin_activity (
+		account_id TEXT NOT NULL,
+		address    TEXT NOT NULL,
+		hash       TEXT NOT NULL,
+		net_sats   INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL,
+		PRIMARY KEY(account_id, address, hash)
+	);
+
+	CREATE TABLE IF NOT EXISTS portfolio_marks (
+		id          INTEGER PRIMARY KEY AUTOINCREMENT,
+		account_id  TEXT NOT NULL,
+		scope       TEXT NOT NULL,
+		btc_address TEXT NOT NULL DEFAULT '',
+		eth_qty     REAL NOT NULL DEFAULT 0,
+		btc_qty     REAL NOT NULL DEFAULT 0,
+		sol_qty     REAL NOT NULL DEFAULT 0,
+		eth_usd     REAL NOT NULL DEFAULT 0,
+		btc_usd     REAL NOT NULL DEFAULT 0,
+		sol_usd     REAL NOT NULL DEFAULT 0,
+		created_at  INTEGER NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS idx_marks_account ON portfolio_marks(account_id, created_at);
 	`
 	if _, err := db.Exec(schema); err != nil {
 		return nil, err
@@ -151,8 +190,16 @@ func NewCacheDB(dataDir string) (*CacheDB, error) {
 
 	c := &CacheDB{db: db}
 	c.seedDefaultChains()
+	_, _ = db.Exec(`DELETE FROM wc_sessions`)
 	go c.backgroundCleanup()
 	return c, nil
+}
+
+func (c *CacheDB) DeleteAllWCSessions() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, err := c.db.Exec(`DELETE FROM wc_sessions`)
+	return err
 }
 
 func (c *CacheDB) Get(key string) (string, bool) {

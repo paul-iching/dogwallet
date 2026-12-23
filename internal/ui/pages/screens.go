@@ -4,13 +4,11 @@ import (
 	"fmt"
 	"math/rand"
 	"strings"
-	"time"
 
-	"github.com/egoist/mygo"
-	"github.com/lobehub/lobe-mygo/components"
 	"dogwallet/internal/model"
-	"dogwallet/internal/ui/i18n"
+	"dogwallet/internal/ui/components"
 	"dogwallet/internal/vault"
+	"github.com/egoist/mygo/ui"
 )
 
 type CreateWalletState struct {
@@ -39,7 +37,7 @@ func (s *CreateWalletState) InitNew() error {
 	return nil
 }
 
-func RenderCreateWalletPage(ctx *mygo.Context, st *CreateWalletState, v *vault.Manager, onSuccess func(model.AccountMeta), onCancel func()) {
+func RenderCreateWalletPage(ctx *ui.Context, st *CreateWalletState, v *vault.Manager, onSuccess func(model.AccountMeta), onCancel func()) {
 	components.Container(ctx, func() {
 		components.Title(ctx, fmt.Sprintf("创建 HD 钱包 (步骤 %d/3)", st.Step))
 		if st.ErrorMsg != "" {
@@ -47,9 +45,10 @@ func RenderCreateWalletPage(ctx *mygo.Context, st *CreateWalletState, v *vault.M
 		}
 		switch st.Step {
 		case 1:
+			components.Text(ctx, "请离线备份助记词。旧版随机 SOL 地址无法由助记词重建。")
 			components.CodeBlock(ctx, st.Mnemonic)
 			components.Row(ctx, func() {
-				components.Button(ctx, "取消", onCancel)
+				components.SecondaryButton(ctx, "取消", onCancel)
 				components.Button(ctx, "我已备份，下一步校验", func() { st.Step = 2 })
 			})
 		case 2:
@@ -68,11 +67,11 @@ func RenderCreateWalletPage(ctx *mygo.Context, st *CreateWalletState, v *vault.M
 				st.Step = 3
 			})
 		case 3:
-			components.PasswordInput(ctx, "设置解锁密码（至少 8 位）", &st.Password)
+			components.PasswordInput(ctx, "设置解锁密码（至少 12 位，首尾空白不计）", &st.Password)
 			components.PasswordInput(ctx, "再次确认解锁密码", &st.ConfirmPwd)
 			components.Button(ctx, "完成创建", func() {
-				if len(st.Password) < 8 || st.Password != st.ConfirmPwd {
-					st.ErrorMsg = "密码长度不足 8 位或两次输入不一致"
+				if st.Password != st.ConfirmPwd {
+					st.ErrorMsg = "两次输入不一致"
 					return
 				}
 				acc, err := v.CreateFromMnemonic(st.Mnemonic, st.Password)
@@ -98,13 +97,14 @@ type ImportWalletState struct {
 	ErrorMsg   string
 }
 
-func RenderImportWalletPage(ctx *mygo.Context, st *ImportWalletState, v *vault.Manager, onSuccess func(model.AccountMeta), onCancel func()) {
+func RenderImportWalletPage(ctx *ui.Context, st *ImportWalletState, v *vault.Manager, onSuccess func(model.AccountMeta), onCancel func()) {
 	components.Container(ctx, func() {
 		components.Title(ctx, "导入钱包")
+		components.Text(ctx, "旧版随机 SOL 地址无法由助记词重建，请核对应派生地址。")
 		components.Row(ctx, func() {
-			components.Button(ctx, "助记词", func() { st.Mode = "mnemonic" })
-			components.Button(ctx, "单链私钥", func() { st.Mode = "private_key" })
-			components.Button(ctx, "观察钱包", func() { st.Mode = "watch" })
+			components.SecondaryButton(ctx, "助记词", func() { st.Mode = "mnemonic" })
+			components.SecondaryButton(ctx, "单链私钥", func() { st.Mode = "private_key" })
+			components.SecondaryButton(ctx, "观察钱包", func() { st.Mode = "watch" })
 		})
 		if st.ErrorMsg != "" {
 			components.Alert(ctx, st.ErrorMsg)
@@ -112,10 +112,10 @@ func RenderImportWalletPage(ctx *mygo.Context, st *ImportWalletState, v *vault.M
 		components.Input(ctx, "账户备注名称", &st.Label)
 		components.Input(ctx, "输入助记词 / 私钥 / 观察地址", &st.SecretText)
 		if st.Mode != "watch" {
-			components.PasswordInput(ctx, "解锁密码", &st.Password)
+			components.PasswordInput(ctx, "解锁密码（新建至少 12 位）", &st.Password)
 		}
 		components.Row(ctx, func() {
-			components.Button(ctx, "取消", onCancel)
+			components.SecondaryButton(ctx, "取消", onCancel)
 			components.Button(ctx, "确认导入", func() {
 				var (
 					acc model.AccountMeta
@@ -150,116 +150,145 @@ func RenderImportWalletPage(ctx *mygo.Context, st *ImportWalletState, v *vault.M
 	})
 }
 
-func RenderReceivePage(ctx *mygo.Context, acc model.AccountMeta, selectedChain string, onSelectChain func(string), onBack func()) {
+func RenderReceivePage(ctx *ui.Context, acc model.AccountMeta, selectedChain string, onSelectChain func(string), onBack func()) {
 	components.Container(ctx, func() {
 		components.Row(ctx, func() {
-			components.Button(ctx, "←", onBack)
-			components.Title(ctx, "收款 (Receive)")
+			components.SecondaryButton(ctx, "←", onBack)
+			components.Title(ctx, "收款")
 		})
 		components.Row(ctx, func() {
 			for _, ch := range []string{"ETH", "BTC", "SOL"} {
 				c := ch
-				components.Button(ctx, c, func() { onSelectChain(c) })
+				components.SecondaryButton(ctx, c, func() { onSelectChain(c) })
 			}
 		})
 		addr := acc.Addresses.ETH
 		if selectedChain == "BTC" {
-			addr = acc.Addresses.BTC
+			addr = acc.ActiveBTCAddress()
 		} else if selectedChain == "SOL" {
 			addr = acc.Addresses.SOL
 		}
-		components.QRCode(ctx, addr, 220)
+		components.QRCode(ctx, addr, 180)
 		components.CodeBlock(ctx, addr)
-		components.Button(ctx, "复制收款地址", func() { ctx.SetClipboard(addr) })
+		components.Button(ctx, "复制收款地址", func() { components.SetClipboard(addr) })
 	})
 }
 
 type SecurityPageState struct {
 	VerifyPwd      string
+	ExportChain    string
 	RevealedSecret string
 	ExpireAtUnix   int64
 	OldPwd         string
 	NewPwd         string
+	ConfirmPwd     string
 	StatusMsg      string
 }
 
-func RenderSecurityPage(ctx *mygo.Context, st *SecurityPageState, v *vault.Manager, acc model.AccountMeta, onBack func()) {
-	now := time.Now().Unix()
+func RenderSecurityPage(ctx *ui.Context, st *SecurityPageState, v *vault.Manager, acc model.AccountMeta, onBack func()) {
+	now := timeNow()
 	if st.RevealedSecret != "" && now >= st.ExpireAtUnix {
 		st.RevealedSecret = ""
 	}
+	if st.ExportChain == "" {
+		st.ExportChain = "ETH"
+	}
 	components.Container(ctx, func() {
 		components.Row(ctx, func() {
-			components.Button(ctx, "←", onBack)
-			components.Title(ctx, "安全中心 (Security)")
+			components.SecondaryButton(ctx, "←", onBack)
+			components.Title(ctx, "安全中心")
 		})
 		if st.StatusMsg != "" {
 			components.Alert(ctx, st.StatusMsg)
 		}
+		if v.NeedsPasswordUpgrade() {
+			components.Alert(ctx, "当前为 v1 密钥库。请修改密码升级到 v2 后再添加账户。旧客户端将无法打开升级后的文件，请先离线备份。")
+		}
+		if acc.Type == model.AccountWatchOnly {
+			components.Text(ctx, "观察账户不能导出助记词或私钥。")
+		}
 		components.Card(ctx, func() {
+			components.Text(ctx, "钱包保护")
 			components.PasswordInput(ctx, "验证当前解锁密码", &st.VerifyPwd)
-			components.Row(ctx, func() {
-				components.Button(ctx, "导出助记词", func() {
-					sec, err := v.ExportMnemonic(st.VerifyPwd)
+			if acc.Type == model.AccountMnemonic {
+				components.Button(ctx, "备份助记词", func() {
+					sec, err := v.ExportMnemonicForAccount(acc.ID, st.VerifyPwd)
 					st.VerifyPwd = ""
 					if err != nil {
 						st.StatusMsg = err.Error()
 						return
 					}
 					st.RevealedSecret = sec
-					st.ExpireAtUnix = time.Now().Add(30 * time.Second).Unix()
+					st.ExpireAtUnix = now + 30
 				})
-				components.Button(ctx, "导出 ETH 私钥", func() {
-					sec, err := v.ExportPrivateKey(acc.ID, "ETH", st.VerifyPwd)
+			}
+			if acc.Type != model.AccountWatchOnly {
+				components.Row(ctx, func() {
+					for _, ch := range []string{"ETH", "BTC", "SOL"} {
+						c := ch
+						components.SecondaryButton(ctx, "导出 "+c, func() { st.ExportChain = c })
+					}
+				})
+				components.Button(ctx, "导出 "+st.ExportChain+" 私钥", func() {
+					sec, err := v.ExportPrivateKey(acc.ID, st.ExportChain, st.VerifyPwd)
 					st.VerifyPwd = ""
 					if err != nil {
 						st.StatusMsg = err.Error()
 						return
 					}
 					st.RevealedSecret = sec
-					st.ExpireAtUnix = time.Now().Add(30 * time.Second).Unix()
+					st.ExpireAtUnix = now + 30
 				})
-			})
+			}
 			if st.RevealedSecret != "" {
 				components.Text(ctx, fmt.Sprintf("剩余可见时间: %d 秒", st.ExpireAtUnix-now))
 				components.CodeBlock(ctx, st.RevealedSecret)
 			}
 		})
 		components.Card(ctx, func() {
+			components.Text(ctx, "修改解锁密码（新密码至少 12 位）")
 			components.PasswordInput(ctx, "输入旧密码", &st.OldPwd)
-			components.PasswordInput(ctx, "输入新密码（至少 8 位）", &st.NewPwd)
+			components.PasswordInput(ctx, "输入新密码", &st.NewPwd)
+			components.PasswordInput(ctx, "确认新密码", &st.ConfirmPwd)
 			components.Button(ctx, "重新加密并保存", func() {
+				if st.NewPwd != st.ConfirmPwd {
+					st.StatusMsg = "两次新密码不一致"
+					return
+				}
 				err := v.ChangePassword(st.OldPwd, st.NewPwd)
 				st.OldPwd = ""
 				st.NewPwd = ""
+				st.ConfirmPwd = ""
 				if err != nil {
 					st.StatusMsg = err.Error()
 					return
 				}
-				st.StatusMsg = "密码修改成功"
+				st.StatusMsg = "密码修改成功。v1 用户已升级到 v2，请妥善保管新密码。"
 			})
 		})
 	})
 }
 
 func RenderDashboardPage(
-	ctx *mygo.Context,
-	loc *i18n.Localizer,
+	ctx *ui.Context,
+	loc interface{ T(string) string },
 	accounts []model.AccountMeta,
 	activeAcc model.AccountMeta,
 	totalUSD float64,
 	hideBalance bool,
+	dashTab int,
 	onToggleHide func(),
-	onSwitchAccount func(model.AccountMeta),
+	onOpenAccounts func(),
+	onOpenSecurity func(),
 	onNavigate func(string),
+	onTab func(int),
+	recent []string,
 ) {
 	components.Container(ctx, func() {
 		components.Row(ctx, func() {
-			components.Title(ctx, activeAcc.Name)
-			for _, a := range accounts {
-				item := a
-				components.Button(ctx, item.Name, func() { onSwitchAccount(item) })
-			}
+			components.SecondaryButton(ctx, "头像", onOpenSecurity)
+			components.Button(ctx, activeAcc.Name, onOpenAccounts)
+			components.SecondaryButton(ctx, loc.T("wallet.lock_now"), func() { onNavigate("lock") })
 		})
 		balDisplay := fmt.Sprintf("$ %.2f USD", totalUSD)
 		if hideBalance {
@@ -267,14 +296,42 @@ func RenderDashboardPage(
 		}
 		components.Row(ctx, func() {
 			components.Title(ctx, balDisplay)
-			components.Button(ctx, "👁 隐藏/显示", onToggleHide)
+			components.SecondaryButton(ctx, "显隐", onToggleHide)
 		})
 		components.Row(ctx, func() {
 			components.Button(ctx, loc.T("nav.send"), func() { onNavigate("send") })
 			components.Button(ctx, loc.T("nav.receive"), func() { onNavigate("receive") })
-			components.Button(ctx, loc.T("nav.history"), func() { onNavigate("history") })
-			components.Button(ctx, loc.T("nav.contacts"), func() { onNavigate("contacts") })
-			components.Button(ctx, loc.T("nav.settings"), func() { onNavigate("settings") })
+			components.SecondaryButton(ctx, "收益曲线", func() { onNavigate("performance") })
 		})
+		sel := dashTab
+		components.Tabs(ctx, &sel, []string{"持有资产", "最近交易", "已收款"}, func(i int) {
+			if i != dashTab {
+				onTab(i)
+			}
+		})
+		if dashTab > 0 {
+			if len(recent) == 0 {
+				components.Text(ctx, "暂无本地记录。入账同步不是全历史。")
+			}
+			for _, line := range recent {
+				components.Text(ctx, line)
+			}
+		} else {
+			components.Text(ctx, fmt.Sprintf("ETH %s", shortAddr(activeAcc.Addresses.ETH)))
+			components.Text(ctx, fmt.Sprintf("BTC %s", shortAddr(activeAcc.ActiveBTCAddress())))
+			components.Text(ctx, fmt.Sprintf("SOL %s", shortAddr(activeAcc.Addresses.SOL)))
+		}
+		components.BottomNav(ctx, "dashboard", onNavigate)
 	})
+}
+
+func shortAddr(s string) string {
+	if len(s) < 12 {
+		return s
+	}
+	return s[:6] + "…" + s[len(s)-6:]
+}
+
+func timeNow() int64 {
+	return nowUnix()
 }

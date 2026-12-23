@@ -6,14 +6,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo"
-	"github.com/ethereum/go-ethereum/ethclient"
-	"github.com/lobehub/lobe-mygo/components"
 	"dogwallet/internal/chains/btc"
 	"dogwallet/internal/chains/evm"
 	"dogwallet/internal/infra"
 	"dogwallet/internal/model"
+	"dogwallet/internal/ui/components"
 	"dogwallet/internal/vault"
+	"github.com/egoist/mygo/ui"
+	"github.com/ethereum/go-ethereum/ethclient"
 )
 
 type TxStatus string
@@ -66,11 +66,14 @@ type HistoryView struct {
 	Txs      []HistoryTxItem
 	Modal    ReplaceModalState
 	Toast    string
+	onRender func()
 }
 
 func NewHistoryView(v *vault.Manager, e *evm.Service, p *infra.RPCPool) *HistoryView {
 	return &HistoryView{vaultMgr: v, evmSvc: e, rpcPool: p, Modal: ReplaceModalState{TargetFeeRate: "25"}}
 }
+
+func (h *HistoryView) SetRenderHook(fn func()) { h.onRender = fn }
 
 func (h *HistoryView) OnTransactionStatusUpdated(ev infra.TxUpdateEvent) {
 	h.mu.Lock()
@@ -84,7 +87,7 @@ func (h *HistoryView) OnTransactionStatusUpdated(ev infra.TxUpdateEvent) {
 	h.Toast = ev.Message
 }
 
-func (h *HistoryView) Render(ctx *mygo.Context, activeAcc model.AccountMeta, onBack func()) {
+func (h *HistoryView) Render(ctx *ui.Context, activeAcc model.AccountMeta, onNavigate func(string)) {
 	h.mu.Lock()
 	txsSnapshot := append([]HistoryTxItem(nil), h.Txs...)
 	toastMsg := h.Toast
@@ -96,10 +99,7 @@ func (h *HistoryView) Render(ctx *mygo.Context, activeAcc model.AccountMeta, onB
 	h.mu.Unlock()
 
 	components.Container(ctx, func() {
-		components.Row(ctx, func() {
-			components.Button(ctx, "← 返回", onBack)
-			components.Title(ctx, "交易历史 (History)")
-		})
+		components.Title(ctx, "交易记录")
 		if toastMsg != "" {
 			components.Alert(ctx, toastMsg)
 		}
@@ -110,8 +110,8 @@ func (h *HistoryView) Render(ctx *mygo.Context, activeAcc model.AccountMeta, onB
 				components.Text(ctx, fmt.Sprintf("金额: %s | 手续费: %s", tx.AmountDisplay, tx.FeeDisplay))
 				if tx.Status == TxStatusPending && tx.Direction == "out" {
 					components.Row(ctx, func() {
-						components.Button(ctx, "⚡ 加速", func() { h.openReplaceModal(ActionSpeedUp, &tx) })
-						components.Button(ctx, "✕ 取消", func() { h.openReplaceModal(ActionCancel, &tx) })
+						components.Button(ctx, "加速", func() { h.openReplaceModal(ActionSpeedUp, &tx) })
+						components.SecondaryButton(ctx, "取消", func() { h.openReplaceModal(ActionCancel, &tx) })
 					})
 				}
 			})
@@ -125,12 +125,13 @@ func (h *HistoryView) Render(ctx *mygo.Context, activeAcc model.AccountMeta, onB
 				}
 				if !submitting {
 					components.Row(ctx, func() {
-						components.Button(ctx, "确认提交", func() { h.submitReplaceAsync(ctx, activeAcc) })
-						components.Button(ctx, "关闭", func() { h.closeModal() })
+						components.Button(ctx, "确认提交", func() { h.submitReplaceAsync(activeAcc) })
+						components.SecondaryButton(ctx, "关闭", func() { h.closeModal() })
 					})
 				}
 			})
 		}
+		components.BottomNav(ctx, "history", onNavigate)
 	})
 }
 
@@ -148,7 +149,7 @@ func (h *HistoryView) closeModal() {
 	h.Modal.PasswordInput = ""
 }
 
-func (h *HistoryView) submitReplaceAsync(uiCtx *mygo.Context, acc model.AccountMeta) {
+func (h *HistoryView) submitReplaceAsync(acc model.AccountMeta) {
 	h.mu.Lock()
 	if h.Modal.Submitting || h.Modal.TargetTx == nil {
 		h.mu.Unlock()
@@ -197,6 +198,8 @@ func (h *HistoryView) submitReplaceAsync(uiCtx *mygo.Context, acc model.AccountM
 			h.Toast = "替换交易已广播: " + newHash
 		}
 		h.mu.Unlock()
-		uiCtx.RequestRender()
+		if h.onRender != nil {
+			h.onRender()
+		}
 	}()
 }
