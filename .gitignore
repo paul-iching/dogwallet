@@ -29,14 +29,21 @@ go.work.sum
 # env file
 .env
 
-# Release artifacts and local wallet data
-dist/
-*.db
-*.db-wal
-*.db-shm
-wallet-store.json
-.vault-ratelimit.json
-
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# DogWallet build artifacts and local wallet data
+/dist/
+.DS_Store
+.dogwallet-native/
+wallet-store.json
+wallet-store.json.lock
+.wallet-write-*
+.vault-ratelimit.json
+cache.db
+cache.db-wal
+cache.db-shm
+cache.db-journal
+.gg-rc6/
+.gg/

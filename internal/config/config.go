@@ -302,9 +302,9 @@ func resolvePath(explicitPath, defaultDir string) string {
 func defaultDataDir() string {
 	homeDir, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(homeDir) == "" {
-		return ".dogwallet-native"
+		return ".gg-rc6"
 	}
-	return filepath.Join(homeDir, ".dogwallet-native")
+	return filepath.Join(homeDir, ".gg-rc6")
 }
 
 func expandHome(path string) string {

@@ -1,58 +1,22 @@
 package vault
 
 import (
+	"crypto/ed25519"
+	"crypto/subtle"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"dogwallet/internal/model"
+
 	"github.com/btcsuite/btcd/btcutil"
+	"github.com/btcsuite/btcd/chaincfg"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/gagliardetto/solana-go"
 	"github.com/google/uuid"
-	"github.com/tyler-smith/go-bip39"
 )
-
-func (m *Manager) ExportMnemonic(password string) (string, error) {
-	return m.ExportMnemonicForAccount("", password)
-}
-
-func (m *Manager) ExportMnemonicForAccount(accountID, password string) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if err := m.checkAndVerifyPasswordLocked(password); err != nil {
-		return "", err
-	}
-	acc, ok := model.AccountMeta{}, false
-	if accountID != "" {
-		acc, ok = m.accountByIDLocked(accountID)
-	} else if m.data.Version < 3 {
-		for _, a := range m.data.Accounts {
-			if a.Type == model.AccountMnemonic {
-				acc, ok = a, true
-				break
-			}
-		}
-	}
-	if !ok {
-		return "", errors.New("该账户没有可导出的助记词")
-	}
-	blob, ok := m.mnemonicBlobLocked(acc)
-	if !ok {
-		return "", errors.New("该账户没有可导出的助记词")
-	}
-	plain, err := DecryptData(blob, password)
-	if err != nil {
-		return "", err
-	}
-	defer clear(plain)
-	if !matchesPhrase(acc, plain) {
-		return "", errIntegrity
-	}
-	return string(plain), nil
-}
 
 func (m *Manager) ExportPrivateKey(accountID, chain, password string) (string, error) {
 	var exported string
@@ -68,250 +32,68 @@ func (m *Manager) ImportPrivateKey(name, chain, rawSecret, password string) (mod
 	defer m.mu.Unlock()
 
 	chain = strings.ToUpper(strings.TrimSpace(chain))
-	secretTrim := strings.TrimSpace(rawSecret)
-
-	var addrs model.AccountAddresses
-	var cleanSecret string
-
-	switch chain {
-	case "ETH":
-		hexStr := strings.TrimPrefix(secretTrim, "0x")
-		privBytes, err := hex.DecodeString(hexStr)
-		if err != nil || len(privBytes) != 32 {
-			return model.AccountMeta{}, errors.New("无效的 ETH 十六进制私钥")
-		}
-		defer clear(privBytes)
-		ecKey, err := ethcrypto.ToECDSA(privBytes)
-		if err != nil {
-			return model.AccountMeta{}, err
-		}
-		addrs.ETH = ethcrypto.PubkeyToAddress(ecKey.PublicKey).Hex()
-		cleanSecret = hexStr
-	case "BTC":
-		wif, err := btcutil.DecodeWIF(secretTrim)
-		if err != nil {
-			return model.AccountMeta{}, errors.New("无效的 Bitcoin WIF 私钥")
-		}
-		derived, err := btcAddressesFromWIF(wif.String())
-		if err != nil {
-			return model.AccountMeta{}, err
-		}
-		addrs = derived
-		cleanSecret = wif.String()
-	case "SOL":
-		solKey, err := solana.PrivateKeyFromBase58(secretTrim)
-		if err != nil {
-			return model.AccountMeta{}, errors.New("无效的 Solana Base58 私钥")
-		}
-		defer clear(solKey)
-		addrs.SOL = solKey.PublicKey().String()
-		cleanSecret = solKey.String()
-	default:
-		return model.AccountMeta{}, fmt.Errorf("不支持导入该链私钥: %s", chain)
+	addrs, cleanSecret, err := parseKey(chain, rawSecret)
+	if err != nil {
+		return model.AccountMeta{}, err
 	}
-
-	if m.data == nil {
-		if err := validateNewPassword(password); err != nil {
-			return model.AccountMeta{}, err
-		}
-		pwdBlob, err := EncryptData([]byte("OK"), password)
-		if err != nil {
-			return model.AccountMeta{}, err
-		}
-		m.data = &model.WalletStoreFile{
-			Version:        2,
-			PasswordVerify: pwdBlob,
-			EthKeys:        make(map[string]model.EncryptedBlob),
-			BtcKeys:        make(map[string]model.EncryptedBlob),
-			SolKeys:        make(map[string]model.EncryptedBlob),
-		}
-	} else {
-		if err := m.checkAndVerifyPasswordLocked(password); err != nil {
-			return model.AccountMeta{}, err
-		}
-		if err := m.requireWritableVersionLocked(); err != nil {
-			return model.AccountMeta{}, err
-		}
+	next, err := m.nextStoreLocked(password)
+	if err != nil {
+		return model.AccountMeta{}, err
 	}
-
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = fmt.Sprintf("%s Imported #%d", chain, len(next.Accounts)+1)
+	}
+	if err := validateNewAccount(next.Accounts, name, addrs, model.AccountPrivateKey); err != nil {
+		return model.AccountMeta{}, err
+	}
 	encBlob, err := EncryptData([]byte(cleanSecret), password)
 	if err != nil {
 		return model.AccountMeta{}, err
 	}
-	if strings.TrimSpace(name) == "" {
-		name = fmt.Sprintf("%s Imported #%d", chain, len(m.data.Accounts)+1)
-	}
+
 	accID := uuid.NewString()
 	meta := model.AccountMeta{
-		ID:                    accID,
-		Name:                  name,
-		Type:                  model.AccountPrivateKey,
-		Addresses:             addrs,
-		DefaultBTCAddressType: model.BTCNative,
+		ID:        accID,
+		Name:      name,
+		Type:      model.AccountPrivateKey,
+		Addresses: addrs,
 	}
-	m.data.Accounts = append(m.data.Accounts, meta)
+
+	if chain == "BTC" {
+		meta.Bitcoin, err = keyAddresses(cleanSecret)
+		if err != nil {
+			return model.AccountMeta{}, err
+		}
+	}
+	next.Accounts = append(next.Accounts, meta)
 	switch chain {
 	case "ETH":
-		m.data.EthKeys[accID] = encBlob
+		next.EthKeys[accID] = encBlob
 	case "BTC":
-		m.data.BtcKeys[accID] = encBlob
+		next.BtcKeys[accID] = encBlob
 	case "SOL":
-		m.data.SolKeys[accID] = encBlob
-	}
-	if err := m.sealIntegrityLocked(password); err != nil {
-		return model.AccountMeta{}, err
-	}
-	return meta, m.saveAtomicLocked()
-}
-
-func (m *Manager) AddMnemonicAccount(name, mnemonic, password string, upgradeConfirmed bool) (model.AccountMeta, error) {
-	mnemonic = strings.TrimSpace(mnemonic)
-	if !bip39.IsMnemonicValid(mnemonic) {
-		return model.AccountMeta{}, errors.New("无效的 BIP-39 助记词")
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.data == nil || len(m.data.Accounts) == 0 {
-		m.mu.Unlock()
-		acc, err := m.CreateFromMnemonic(mnemonic, password)
-		m.mu.Lock()
-		return acc, err
-	}
-	if err := m.checkAndVerifyPasswordLocked(password); err != nil {
-		return model.AccountMeta{}, err
-	}
-	if err := m.requireWritableVersionLocked(); err != nil {
-		return model.AccountMeta{}, err
+		next.SolKeys[accID] = encBlob
 	}
 
-	existing, err := m.existingMnemonicPlainLocked(password)
-	if err != nil {
-		return model.AccountMeta{}, err
-	}
-	if existing != "" && existing != mnemonic {
-		if m.data.Version < 3 && !upgradeConfirmed {
-			return model.AccountMeta{}, ErrUpgradeConfirmationRequired
-		}
-	}
-
-	seed := bip39.NewSeed(mnemonic, "")
-	defer clear(seed)
-	ethAddr, ethPrivHex, err := deriveETHFromSeed(seed)
-	if err != nil {
-		return model.AccountMeta{}, err
-	}
-	btcAddrs, btcWIF, err := deriveBTCSetFromSeed(seed)
-	if err != nil {
-		return model.AccountMeta{}, err
-	}
-	solAddr, solPrivB58, err := deriveSOLFromSeed(seed)
-	if err != nil {
-		return model.AccountMeta{}, err
-	}
-	ethBlob, err := EncryptData([]byte(ethPrivHex), password)
-	if err != nil {
-		return model.AccountMeta{}, err
-	}
-	btcBlob, err := EncryptData([]byte(btcWIF), password)
-	if err != nil {
-		return model.AccountMeta{}, err
-	}
-	solBlob, err := EncryptData([]byte(solPrivB58), password)
-	if err != nil {
-		return model.AccountMeta{}, err
-	}
-	mnemBlob, err := EncryptData([]byte(mnemonic), password)
-	if err != nil {
-		return model.AccountMeta{}, err
-	}
-	if strings.TrimSpace(name) == "" {
-		name = fmt.Sprintf("Mnemonic #%d", len(m.data.Accounts)+1)
-	}
-	accID := uuid.NewString()
-	btcAddrs.ETH = ethAddr
-	btcAddrs.SOL = solAddr
-	meta := model.AccountMeta{
-		ID:                    accID,
-		Name:                  name,
-		Type:                  model.AccountMnemonic,
-		Addresses:             btcAddrs,
-		DefaultBTCAddressType: model.BTCNative,
-	}
-
-	backup, err := cloneStore(m.data)
-	if err != nil {
-		return model.AccountMeta{}, err
-	}
-
-	if existing != "" && existing != mnemonic {
-		if m.data.Mnemonics == nil {
-			m.data.Mnemonics = map[string]model.EncryptedBlob{}
-		}
-		if m.data.Mnemonic != nil {
-			for _, a := range m.data.Accounts {
-				if a.Type == model.AccountMnemonic {
-					if _, ok := m.data.Mnemonics[a.ID]; !ok {
-						m.data.Mnemonics[a.ID] = *m.data.Mnemonic
-					}
-				}
-			}
-		}
-		m.data.Mnemonics[accID] = mnemBlob
-		m.data.Version = 3
-	} else if m.data.Mnemonic == nil {
-		m.data.Mnemonic = &mnemBlob
-	} else if m.data.Version >= 3 {
-		if m.data.Mnemonics == nil {
-			m.data.Mnemonics = map[string]model.EncryptedBlob{}
-		}
-		m.data.Mnemonics[accID] = mnemBlob
-	}
-
-	m.data.Accounts = append(m.data.Accounts, meta)
-	m.data.EthKeys[accID] = ethBlob
-	m.data.BtcKeys[accID] = btcBlob
-	m.data.SolKeys[accID] = solBlob
-	if err := m.sealIntegrityLocked(password); err != nil {
-		m.data = backup
-		return model.AccountMeta{}, err
-	}
-	if err := m.saveAtomicLocked(); err != nil {
-		m.data = backup
+	if err := m.commitStoreLocked(next, password); err != nil {
 		return model.AccountMeta{}, err
 	}
 	return meta, nil
 }
 
-func (m *Manager) existingMnemonicPlainLocked(password string) (string, error) {
-	if m.data.Mnemonic == nil {
-		return "", nil
-	}
-	plain, err := DecryptData(*m.data.Mnemonic, password)
-	if err != nil {
-		return "", err
-	}
-	defer clear(plain)
-	return string(plain), nil
-}
-
 func (m *Manager) ChangePassword(oldPassword, newPassword string) error {
-	if err := validateNewPassword(newPassword); err != nil {
-		return err
+	if !validNewPassword(newPassword) {
+		return errors.New("新密码长度不能少于 12 个字符")
 	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
 	if err := m.checkAndVerifyPasswordLocked(oldPassword); err != nil {
 		return err
 	}
-	backup, err := cloneStore(m.data)
-	if err != nil {
-		return err
-	}
 
-	newVerifyBlob, err := EncryptData([]byte("OK"), newPassword)
-	if err != nil {
-		return err
-	}
 	var newMnemonicBlob *model.EncryptedBlob
 	if m.data.Mnemonic != nil {
 		mnemPlain, err := DecryptData(*m.data.Mnemonic, oldPassword)
@@ -325,6 +107,7 @@ func (m *Manager) ChangePassword(oldPassword, newPassword string) error {
 		}
 		newMnemonicBlob = &enc
 	}
+
 	reencryptMap := func(src map[string]model.EncryptedBlob) (map[string]model.EncryptedBlob, error) {
 		dst := make(map[string]model.EncryptedBlob, len(src))
 		for id, blob := range src {
@@ -341,6 +124,7 @@ func (m *Manager) ChangePassword(oldPassword, newPassword string) error {
 		}
 		return dst, nil
 	}
+
 	newEthKeys, err := reencryptMap(m.data.EthKeys)
 	if err != nil {
 		return err
@@ -353,61 +137,143 @@ func (m *Manager) ChangePassword(oldPassword, newPassword string) error {
 	if err != nil {
 		return err
 	}
-	var newMnemonics map[string]model.EncryptedBlob
-	if len(m.data.Mnemonics) > 0 {
-		newMnemonics, err = reencryptMap(m.data.Mnemonics)
-		if err != nil {
-			return err
-		}
-	}
 
-	m.data.PasswordVerify = newVerifyBlob
-	m.data.Mnemonic = newMnemonicBlob
-	m.data.Mnemonics = newMnemonics
-	m.data.EthKeys = newEthKeys
-	m.data.BtcKeys = newBtcKeys
-	m.data.SolKeys = newSolKeys
-	if m.data.Version < 2 {
-		m.data.Version = 2
-	}
-	if err := m.sealIntegrityLocked(newPassword); err != nil {
-		m.data = backup
+	newPhrases, err := reencryptMap(m.data.Mnemonics)
+	if err != nil {
 		return err
 	}
+	next := *m.data
+	if next.Version == 1 {
+		next.Version = 2
+	}
+	next.Mnemonics = newPhrases
+	next.Mnemonic = newMnemonicBlob
+	next.EthKeys = newEthKeys
+	next.BtcKeys = newBtcKeys
+	next.SolKeys = newSolKeys
+	return m.commitStoreLocked(&next, newPassword)
+}
+
+func validateNewAccount(accounts []model.AccountMeta, name string, addresses model.AccountAddresses, kind model.AccountType) error {
+	if err := validateAccountName(name); err != nil {
+		return err
+	}
+	for _, acc := range accounts {
+		if strings.EqualFold(name, acc.Name) {
+			return errors.New("账户名称已存在")
+		}
+		if acc.Type != kind {
+			continue
+		}
+		// An old phrase account can have an independently generated SOL key.
+		samePhrase := kind == model.AccountMnemonic && strings.EqualFold(acc.Addresses.ETH, addresses.ETH) && acc.Addresses.BTC == addresses.BTC
+		if acc.Addresses == addresses || samePhrase {
+			return errors.New("该地址已存在，请直接切换账户")
+		}
+	}
+	return nil
+}
+
+func validateAccountName(name string) error {
+	if name == "" || len([]rune(name)) > 24 || strings.IndexFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+		return errors.New("账户名称需要 1 至 24 个可显示字符")
+	}
+	return nil
+}
+
+// RenameAccount updates display metadata only. Account IDs and encrypted keys stay unchanged.
+func (m *Manager) RenameAccount(id, name string) error {
+	name = strings.TrimSpace(name)
+	if err := validateAccountName(name); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.data == nil {
+		return errors.New("钱包尚未初始化")
+	}
+	index := -1
+	for i, acc := range m.data.Accounts {
+		if acc.ID == id {
+			index = i
+		} else if strings.EqualFold(name, acc.Name) {
+			return errors.New("账户名称已存在")
+		}
+	}
+	if index < 0 {
+		return errors.New("账户不存在")
+	}
+	prev := m.data.Accounts[index].Name
+	if prev == name {
+		return nil
+	}
+	m.data.Accounts[index].Name = name
 	if err := m.saveAtomicLocked(); err != nil {
-		m.data = backup
+		m.data.Accounts[index].Name = prev
 		return err
 	}
 	return nil
 }
 
-func (m *Manager) RenameAccount(accountID, name string) error {
-	name = strings.TrimSpace(name)
-	if n := len([]rune(name)); n < 1 || n > 24 {
-		return errors.New("账户名称需为 1 至 24 个可显示字符")
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for i := range m.data.Accounts {
-		if m.data.Accounts[i].ID == accountID {
-			m.data.Accounts[i].Name = name
-			return m.saveAtomicLocked()
-		}
-	}
-	return errors.New("账户不存在")
-}
+func parseKey(chain, rawSecret string) (model.AccountAddresses, string, error) {
+	chain = strings.ToUpper(strings.TrimSpace(chain))
+	secretTrim := strings.TrimSpace(rawSecret)
 
-func cloneStore(src *model.WalletStoreFile) (*model.WalletStoreFile, error) {
-	if src == nil {
-		return nil, nil
+	var addrs model.AccountAddresses
+	var cleanSecret string
+
+	switch chain {
+	case "ETH":
+		hexStr := strings.TrimPrefix(secretTrim, "0x")
+		privBytes, err := hex.DecodeString(hexStr)
+		if err != nil || len(privBytes) != 32 {
+			return addrs, "", errors.New("无效的 ETH 十六进制私钥")
+		}
+		defer clear(privBytes)
+		ecKey, err := ethcrypto.ToECDSA(privBytes)
+		if err != nil {
+			return addrs, "", err
+		}
+		addrs.ETH = ethcrypto.PubkeyToAddress(ecKey.PublicKey).Hex()
+		cleanSecret = hexStr
+
+	case "BTC":
+		wif, err := btcutil.DecodeWIF(secretTrim)
+		if err != nil {
+			return addrs, "", errors.New("无效的 Bitcoin WIF 私钥")
+		}
+		defer wif.PrivKey.Zero()
+		if !wif.IsForNet(&chaincfg.MainNetParams) || !wif.CompressPubKey {
+			return addrs, "", errors.New("仅支持主网压缩公钥 WIF")
+		}
+		pubHash := btcutil.Hash160(wif.SerializePubKey())
+		segwitAddr, err := btcutil.NewAddressWitnessPubKeyHash(pubHash, &chaincfg.MainNetParams)
+		if err != nil {
+			return addrs, "", err
+		}
+		addrs.BTC = segwitAddr.EncodeAddress()
+		cleanSecret = wif.String()
+
+	case "SOL":
+		solKey, err := solana.PrivateKeyFromBase58(secretTrim)
+		if err != nil {
+			return addrs, "", errors.New("无效的 Solana Base58 私钥")
+		}
+		defer clear(solKey)
+		if len(solKey) != ed25519.PrivateKeySize {
+			return addrs, "", errIntegrity
+		}
+		derived := ed25519.NewKeyFromSeed(solKey[:ed25519.SeedSize])
+		defer clear(derived)
+		if subtle.ConstantTimeCompare(derived, solKey) != 1 {
+			return addrs, "", errors.New("Solana 私钥与公钥不一致")
+		}
+		addrs.SOL = solKey.PublicKey().String()
+		cleanSecret = solKey.String()
+
+	default:
+		return addrs, "", fmt.Errorf("不支持导入该链私钥: %s", chain)
 	}
-	raw, err := json.Marshal(src)
-	if err != nil {
-		return nil, err
-	}
-	var dst model.WalletStoreFile
-	if err := json.Unmarshal(raw, &dst); err != nil {
-		return nil, err
-	}
-	return &dst, nil
+
+	return addrs, cleanSecret, nil
 }

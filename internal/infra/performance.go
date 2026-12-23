@@ -1,129 +1,137 @@
 package infra
 
 import (
+	"encoding/json"
+	"math"
 	"time"
 )
 
-type PortfolioMark struct {
-	AccountID string
-	Scope     string
-	BTCAddr   string
-	ETHQty    float64
-	BTCQty    float64
-	SOLQty    float64
-	ETHUSD    float64
-	BTCUSD    float64
-	SOLUSD    float64
-	CreatedAt int64
+type Deposit struct {
+	TransactionRecord
+	Asset string
 }
 
-type YieldPoint struct {
-	CreatedAt int64
-	MarketUSD float64
-	YieldUSD  float64
-}
-
-func (c *CacheDB) InsertPortfolioMark(m PortfolioMark) error {
+func (c *CacheDB) SaveDeposits(rows []Deposit) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if m.CreatedAt == 0 {
-		m.CreatedAt = time.Now().Unix()
-	}
-	_, err := c.db.Exec(`
-		INSERT INTO portfolio_marks(account_id, scope, btc_address, eth_qty, btc_qty, sol_qty, eth_usd, btc_usd, sol_usd, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.AccountID, m.Scope, m.BTCAddr, m.ETHQty, m.BTCQty, m.SOLQty, m.ETHUSD, m.BTCUSD, m.SOLUSD, m.CreatedAt)
-	return err
-}
-
-func (c *CacheDB) LastPortfolioMark(accountID, scope, btcAddr string) (*PortfolioMark, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	row := c.db.QueryRow(`
-		SELECT account_id, scope, btc_address, eth_qty, btc_qty, sol_qty, eth_usd, btc_usd, sol_usd, created_at
-		FROM portfolio_marks WHERE account_id = ? AND scope = ? AND btc_address = ?
-		ORDER BY created_at DESC LIMIT 1`, accountID, scope, btcAddr)
-	var m PortfolioMark
-	if err := row.Scan(&m.AccountID, &m.Scope, &m.BTCAddr, &m.ETHQty, &m.BTCQty, &m.SOLQty, &m.ETHUSD, &m.BTCUSD, &m.SOLUSD, &m.CreatedAt); err != nil {
-		return nil, err
-	}
-	return &m, nil
-}
-
-func (c *CacheDB) ListPortfolioMarks(accountID, scope, btcAddr string, since int64) ([]PortfolioMark, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	rows, err := c.db.Query(`
-		SELECT account_id, scope, btc_address, eth_qty, btc_qty, sol_qty, eth_usd, btc_usd, sol_usd, created_at
-		FROM portfolio_marks WHERE account_id = ? AND scope = ? AND btc_address = ? AND created_at >= ?
-		ORDER BY created_at ASC`, accountID, scope, btcAddr, since)
+	tx, err := c.db.Begin()
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	var out []PortfolioMark
-	for rows.Next() {
-		var m PortfolioMark
-		if err := rows.Scan(&m.AccountID, &m.Scope, &m.BTCAddr, &m.ETHQty, &m.BTCQty, &m.SOLQty, &m.ETHUSD, &m.BTCUSD, &m.SOLUSD, &m.CreatedAt); err != nil {
-			return nil, err
+	defer tx.Rollback()
+	added := 0
+	for _, r := range rows {
+		res, e := tx.Exec(`INSERT INTO receipts(account_id,chain,chain_id,hash,asset,from_address,to_address,amount_display,created_at)
+ VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id,chain,chain_id,hash,asset) DO NOTHING`, r.AccountID, r.Chain, r.ChainID, r.Hash, r.Asset, r.FromAddress, r.ToAddress, r.AmountDisplay, r.CreatedAt)
+		if e != nil {
+			return 0, e
 		}
-		out = append(out, m)
+		n, e := res.RowsAffected()
+		if e != nil {
+			return 0, e
+		}
+		added += int(n)
 	}
-	return out, rows.Err()
+	return added, tx.Commit()
 }
 
-func (c *CacheDB) UpsertReceipt(accountID, chain string, chainID uint64, hash, asset, amount, fromAddr, toAddr string, ts int64) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if ts == 0 {
-		ts = time.Now().Unix()
-	}
-	id := accountID + ":" + chain + ":" + hash + ":" + asset
-	_, err := c.db.Exec(`
-		INSERT OR IGNORE INTO receipts(id, account_id, chain, chain_id, hash, asset, amount, from_address, to_address, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, accountID, chain, chainID, hash, asset, amount, fromAddr, toAddr, ts)
-	return err
+type Holding struct{ Balance, Price float64 }
+type Mark struct {
+	Time  int64
+	Items map[string]Holding
+}
+type Point struct {
+	Time        int64
+	Value, Gain float64
 }
 
-func (c *CacheDB) ListReceipts(accountID string, limit int) ([]TransactionRecord, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if limit <= 0 {
-		limit = 50
-	}
-	rows, err := c.db.Query(`
-		SELECT hash, account_id, chain, chain_id, 'in', from_address, to_address, amount, '', 'confirmed', 0, '', '', '', 0, created_at, created_at
-		FROM receipts WHERE account_id = ? ORDER BY created_at DESC LIMIT ?`, accountID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var list []TransactionRecord
-	for rows.Next() {
-		var r TransactionRecord
-		var canRBF int
-		if err := rows.Scan(&r.Hash, &r.AccountID, &r.Chain, &r.ChainID, &r.Direction, &r.FromAddress, &r.ToAddress, &r.AmountDisplay, &r.FeeDisplay, &r.Status, &r.Nonce, &r.RawTxHex, &r.PrevInputsJSON, &r.FirstInput, &canRBF, &r.CreatedAt, &r.UpdatedAt); err != nil {
-			return nil, err
+// Gain applies each price change to the previous observed position. Transfers
+// change the next interval's exposure, never the current interval's profit.
+func Performance(marks []Mark, network string) []Point {
+	var out []Point
+	var prev map[string]Holding
+	gain := 0.0
+	for _, m := range marks {
+		value := 0.0
+		count := 0
+		delta := 0.0
+		for key, h := range m.Items {
+			if network != "" && key != network {
+				continue
+			}
+			count++
+			value += h.Price * h.Balance
+			if old, ok := prev[key]; ok {
+				delta += old.Balance * (h.Price - old.Price)
+			}
 		}
-		list = append(list, r)
-	}
-	return list, rows.Err()
-}
-
-func ComputeYieldCurve(marks []PortfolioMark) []YieldPoint {
-	var out []YieldPoint
-	var prev *PortfolioMark
-	var yield float64
-	for i := range marks {
-		m := marks[i]
-		market := m.ETHQty*m.ETHUSD + m.BTCQty*m.BTCUSD + m.SOLQty*m.SOLUSD
-		if prev != nil {
-			yield += prev.ETHQty*(m.ETHUSD-prev.ETHUSD) + prev.BTCQty*(m.BTCUSD-prev.BTCUSD) + prev.SOLQty*(m.SOLUSD-prev.SOLUSD)
+		if count == 0 {
+			continue
 		}
-		out = append(out, YieldPoint{CreatedAt: m.CreatedAt, MarketUSD: market, YieldUSD: yield})
-		cp := m
-		prev = &cp
+		gain += delta
+		out = append(out, Point{m.Time, value, gain})
+		prev = m.Items
 	}
 	return out
+}
+func (c *CacheDB) SaveMark(id string, m Mark) error {
+	if len(m.Items) == 0 {
+		return nil
+	}
+	for _, h := range m.Items {
+		if h.Price <= 0 || h.Balance < 0 || math.IsNaN(h.Price*h.Balance) || math.IsInf(h.Price*h.Balance, 0) {
+			return nil
+		}
+	}
+	b, e := json.Marshal(m.Items)
+	if e != nil {
+		return e
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Sample at most once per five minutes unless balances change.
+	var stamp int64
+	var last string
+	if err := c.db.QueryRow("SELECT stamp,payload FROM portfolio_marks WHERE account_id=? ORDER BY stamp DESC LIMIT 1", id).Scan(&stamp, &last); err == nil && m.Time-stamp < 300 {
+		var prev map[string]Holding
+		if json.Unmarshal([]byte(last), &prev) == nil && len(prev) == len(m.Items) {
+			changed := false
+			for k, v := range m.Items {
+				if old, ok := prev[k]; !ok || v.Balance != old.Balance {
+					changed = true
+				}
+			}
+			if !changed {
+				return nil
+			}
+		}
+	}
+	_, e = c.db.Exec("INSERT OR REPLACE INTO portfolio_marks(account_id,stamp,payload) VALUES(?,?,?)", id, m.Time, string(b))
+	if e != nil {
+		return e
+	}
+	_, e = c.db.Exec("DELETE FROM portfolio_marks WHERE account_id=? AND stamp<?", id, m.Time-31*86400)
+	return e
+}
+func (c *CacheDB) Marks(id string, days int) ([]Mark, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rows, e := c.db.Query("SELECT stamp,payload FROM portfolio_marks WHERE account_id=? AND stamp>=? ORDER BY stamp", id, time.Now().Unix()-int64(days)*86400)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	var result []Mark
+	for rows.Next() {
+		var m Mark
+		var raw string
+		if e = rows.Scan(&m.Time, &raw); e != nil {
+			return nil, e
+		}
+		if e = json.Unmarshal([]byte(raw), &m.Items); e != nil {
+			return nil, e
+		}
+		result = append(result, m)
+	}
+	return result, rows.Err()
 }

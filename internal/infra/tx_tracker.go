@@ -2,20 +2,22 @@ package infra
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/gagliardetto/solana-go"
-	solanarpc "github.com/gagliardetto/solana-go/rpc"
+	"github.com/gagliardetto/solana-go/rpc"
 )
-
-const solSignatureExpirySeconds int64 = 90
 
 type TrackedTxStatus string
 
@@ -27,6 +29,7 @@ const (
 )
 
 type TrackedTx struct {
+	AccountID   string
 	Hash        string
 	Chain       string
 	ChainID     uint64
@@ -37,6 +40,7 @@ type TrackedTx struct {
 }
 
 type TxUpdateEvent struct {
+	AccountID string
 	Hash      string
 	Chain     string
 	NewStatus TrackedTxStatus
@@ -49,11 +53,11 @@ type TxTracker struct {
 	rpcPool        *RPCPool
 	mempoolBaseURL string
 	httpClient     *http.Client
-	onUpdate       func(ev TxUpdateEvent)
+	onUpdate       func(ev TxUpdateEvent) error
 	stopCh         chan struct{}
 }
 
-func NewTxTracker(pool *RPCPool, mempoolBaseURL string, onUpdate func(ev TxUpdateEvent)) *TxTracker {
+func NewTxTracker(pool *RPCPool, mempoolBaseURL string, onUpdate func(ev TxUpdateEvent) error) *TxTracker {
 	if mempoolBaseURL == "" {
 		mempoolBaseURL = "https://mempool.space/api"
 	}
@@ -128,12 +132,12 @@ func (t *TxTracker) pollAll() {
 		cancel()
 
 		if changed {
+			if t.onUpdate != nil && t.onUpdate(TxUpdateEvent{AccountID: tx.AccountID, Hash: tx.Hash, Chain: tx.Chain, NewStatus: nextStatus, Message: msg}) != nil {
+				continue
+			}
 			t.mu.Lock()
 			delete(t.pending, tx.Hash)
 			t.mu.Unlock()
-			if t.onUpdate != nil {
-				t.onUpdate(TxUpdateEvent{Hash: tx.Hash, Chain: tx.Chain, NewStatus: nextStatus, Message: msg})
-			}
 		}
 	}
 }
@@ -145,7 +149,10 @@ func (t *TxTracker) checkEVMTx(ctx context.Context, tx TrackedTx) (TrackedTxStat
 		isFinal     bool
 	)
 	chainKey := fmt.Sprintf("evm_%d", tx.ChainID)
-	txHash := common.HexToHash(tx.Hash)
+	var txHash common.Hash
+	if tx.ChainID == 0 || txHash.UnmarshalText([]byte(tx.Hash)) != nil {
+		return "", "", false
+	}
 
 	_ = t.rpcPool.Execute(chainKey, func(rpcURL string) error {
 		cli, err := ethclient.DialContext(ctx, rpcURL)
@@ -154,8 +161,15 @@ func (t *TxTracker) checkEVMTx(ctx context.Context, tx TrackedTx) (TrackedTxStat
 		}
 		defer cli.Close()
 
+		chainID, err := cli.ChainID(ctx)
+		if err != nil || chainID == nil || !chainID.IsUint64() || chainID.Uint64() != tx.ChainID {
+			return errors.New("回执网络不一致")
+		}
 		receipt, err := cli.TransactionReceipt(ctx, txHash)
 		if err == nil && receipt != nil {
+			if !validReceipt(receipt, txHash) {
+				return errors.New("回执与交易不符或不完整")
+			}
 			isFinal = true
 			if receipt.Status == types.ReceiptStatusSuccessful {
 				finalStatus = StatusConfirmed
@@ -167,67 +181,27 @@ func (t *TxTracker) checkEVMTx(ctx context.Context, tx TrackedTx) (TrackedTxStat
 			return nil
 		}
 
-		if tx.FromAddress != "" {
-			confirmedNonce, err := cli.NonceAt(ctx, common.HexToAddress(tx.FromAddress), nil)
-			if err == nil && confirmedNonce > tx.Nonce {
-				isFinal = true
-				finalStatus = StatusReplaced
-				toastMsg = fmt.Sprintf("ETH 交易 (Nonce #%d) 已被新交易替换", tx.Nonce)
-				return nil
-			}
+		// A missing receipt or consumed nonce alone cannot prove replacement.
+		if err != nil && !errors.Is(err, ethereum.NotFound) {
+			return err
 		}
+
 		return nil
 	})
 	return finalStatus, toastMsg, isFinal
 }
 
-func interpretSOLSignatureStatus(st *solanarpc.SignatureStatusesResult, createdAt, now int64) (TrackedTxStatus, string, bool) {
-	if st == nil {
-		if now-createdAt > solSignatureExpirySeconds {
-			return StatusFailed, "SOL 交易已过期或未上链", true
-		}
-		return "", "", false
-	}
-	if st.Err != nil {
-		return StatusFailed, "SOL 交易执行失败", true
-	}
-	switch st.ConfirmationStatus {
-	case solanarpc.ConfirmationStatusFinalized:
-		return StatusConfirmed, fmt.Sprintf("SOL 交易已确认 (slot #%d)", st.Slot), true
-	default:
-		return "", "", false
-	}
-}
-
-func (t *TxTracker) checkSOLTx(ctx context.Context, tx TrackedTx) (TrackedTxStatus, string, bool) {
-	sig, err := solana.SignatureFromBase58(tx.Hash)
-	if err != nil {
-		return StatusFailed, "无效的 Solana 交易签名", true
-	}
-
-	var (
-		st      *solanarpc.SignatureStatusesResult
-		queried bool
-	)
-	_ = t.rpcPool.Execute("sol_mainnet", func(rpcURL string) error {
-		client := solanarpc.New(rpcURL)
-		out, err := client.GetSignatureStatuses(ctx, true, sig)
-		if err != nil {
-			return err
-		}
-		queried = true
-		if out != nil && len(out.Value) > 0 {
-			st = out.Value[0]
-		}
-		return nil
-	})
-	if !queried {
-		return "", "", false
-	}
-	return interpretSOLSignatureStatus(st, tx.CreatedAt, time.Now().Unix())
+func validReceipt(receipt *types.Receipt, hash common.Hash) bool {
+	return receipt != nil && receipt.TxHash == hash && receipt.BlockHash != (common.Hash{}) && receipt.BlockNumber != nil && receipt.BlockNumber.IsUint64() && receipt.Status <= types.ReceiptStatusSuccessful
 }
 
 func (t *TxTracker) checkBTCTx(ctx context.Context, tx TrackedTx) (TrackedTxStatus, string, bool) {
+	if len(tx.Hash) != 64 {
+		return "", "", false
+	}
+	if _, e := hex.DecodeString(tx.Hash); e != nil {
+		return "", "", false
+	}
 	url := fmt.Sprintf("%s/tx/%s", t.mempoolBaseURL, tx.Hash)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -241,19 +215,60 @@ func (t *TxTracker) checkBTCTx(ctx context.Context, tx TrackedTx) (TrackedTxStat
 
 	if resp.StatusCode == http.StatusOK {
 		var data struct {
+			TxID   string `json:"txid"`
 			Status struct {
 				Confirmed   bool   `json:"confirmed"`
 				BlockHeight uint64 `json:"block_height"`
 			} `json:"status"`
 		}
-		if json.NewDecoder(resp.Body).Decode(&data) == nil && data.Status.Confirmed {
+		if json.NewDecoder(resp.Body).Decode(&data) == nil && strings.EqualFold(data.TxID, tx.Hash) && data.Status.Confirmed && data.Status.BlockHeight > 0 {
 			return StatusConfirmed, fmt.Sprintf("BTC 交易已确认 (高度 #%d)", data.Status.BlockHeight), true
 		}
 		return "", "", false
 	}
 
-	if resp.StatusCode == http.StatusNotFound && time.Now().Unix()-tx.CreatedAt > 120 {
-		return StatusReplaced, "BTC 交易已从内存池移除或被替换", true
-	}
 	return "", "", false
+}
+
+func RequireSolanaMainnet(ctx context.Context, client *rpc.Client) error {
+	// https://docs.anza.xyz/clusters/available
+	const mainnetGenesis = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
+	genesis, err := client.GetGenesisHash(ctx)
+	if err != nil || genesis.String() != mainnetGenesis {
+		return errors.New("无法确认 Solana 主网，请检查节点")
+	}
+	return nil
+}
+
+func (t *TxTracker) checkSOLTx(ctx context.Context, tx TrackedTx) (TrackedTxStatus, string, bool) {
+	sig, err := solana.SignatureFromBase58(tx.Hash)
+	if err != nil {
+		return "", "", false
+	}
+	var status TrackedTxStatus
+	var msg string
+	_ = t.rpcPool.Execute("sol_mainnet", func(url string) error {
+		client := rpc.New(url)
+		defer client.Close()
+		if err := RequireSolanaMainnet(ctx, client); err != nil {
+			return err
+		}
+		res, err := client.GetSignatureStatuses(ctx, true, sig)
+		if err != nil {
+			return err
+		}
+		if res == nil || len(res.Value) == 0 || res.Value[0] == nil {
+			return nil
+		}
+		value := res.Value[0]
+		if value.ConfirmationStatus != rpc.ConfirmationStatusFinalized {
+			return nil
+		}
+		status, msg = StatusConfirmed, "SOL 交易已确认"
+		if value.Err != nil {
+			status, msg = StatusFailed, "SOL 交易执行失败"
+		}
+		return nil
+	})
+	return status, msg, status != ""
 }

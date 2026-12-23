@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 562" width="640" height="562" font-family="Inter, Arial, PingFang SC, Microsoft YaHei, sans-serif"><title>DogWallet · 极客暗灰与清爽亮色</title>
+<rect x="0" y="0" width="320" height="562" rx="0" fill="#F8FAFC" fill-opacity="1" stroke="none"/>
+<text x="18" y="37" text-anchor="start" font-size="20" font-weight="650" fill="#0F172A">Light Clean</text>
+<rect x="18" y="58" width="34" height="30" rx="6" fill="#F8FAFC" fill-opacity="1" stroke="#83919F"/>
+<text x="64" y="78" text-anchor="start" font-size="14" font-weight="500" fill="#0F172A">Background</text>
+<text x="302" y="78" text-anchor="end" font-size="13" font-weight="400" fill="#0F172A">#F8FAFC</text>
+<rect x="18" y="103" width="34" height="30" rx="6" fill="#FFFFFF" fill-opacity="1" stroke="#83919F"/>
+<text x="64" y="123" text-anchor="start" font-size="14" font-weight="500" fill="#0F172A">Surface</text>
+<text x="302" y="123" text-anchor="end" font-size="13" font-weight="400" fill="#0F172A">#FFFFFF</text>
+<rect x="18" y="148" width="34" height="30" rx="6" fill="#F1F5F9" fill-opacity="1" stroke="#83919F"/>
+<text x="64" y="168" text-anchor="start" font-size="14" font-weight="500" fill="#0F172A">SurfaceAlt</text>
+<text x="302" y="168" text-anchor="end" font-size="13" font-weight="400" fill="#0F172A">#F1F5F9</text>
+<rect x="18" y="193" width="34" height="30" rx="6" fill="#E2E8F0" fill-opacity="1" stroke="#83919F"/>
+<text x="64" y="213" text-anchor="start" font-size="14" font-weight="500" fill="#0F172A">Border</text>
+<text x="302" y="213" text-anchor="end" font-size="13" font-weight="400" fill="#0F172A">#E2E8F0</text>
+<rect x="18" y="238" width="34" height="30" rx="6" fill="#00684A" fill-opacity="1" stroke="#83919F"/>
+<text x="64" y="258" text-anchor="start" font-size="14" font-weight="500" fill="#0F172A">Primary</text>
+<text x="302" y="258" text-anchor="end" font-size="13" font-weight="400" fill="#0F172A">#00684A</text>
+<rect x="18" y="283" width="34" height="30" rx="6" fill="#FFFFFF" fill-opacity="1" stroke="#83919F"/>
+<text x="64" y="303" text-anchor="start" font-size="14" font-weight="500" fill="#0F172A">PrimaryFg</text>
+<text x="302" y="303" text-anchor="end" font-size="13" font-weight="400" fill="#0F172A">#FFFFFF</text>
+<rect x="18" y="328" width="34" height="30" rx="6" fill="#0F172A" fill-opacity="1" stroke="#83919F"/>
+<text x="64" y="348" text-anchor="start" font-size="14" font-weight="500" fill="#0F172A">TextMain</text>
+<text x="302" y="348" text-anchor="end" font-size="13" font-weight="400" fill="#0F172A">#0F172A</text>
+<rect x="18" y="373" width="34" height="30" rx="6" fill="#64748B" fill-opacity="1" stroke="#83919F"/>
+<text x="64" y="393" text-anchor="start" font-size="14" font-weight="500" fill="#0F172A">TextMuted</text>
+<text x="302" y="393" text-anchor="end" font-size="13" font-weight="400" fill="#0F172A">#64748B</text>
+<rect x="18" y="418" width="34" height="30" rx="6" fill="#059669" fill-opacity="1" stroke="#83919F"/>
+<text x="64" y="438" text-anchor="start" font-size="14" font-weight="500" fill="#0F172A">Success</text>
+<text x="302" y="438" text-anchor="end" font-size="13" font-weight="400" fill="#0F172A">#059669</text>
+<rect x="18" y="463" width="34" height="30" rx="6" fill="#D97706" fill-opacity="1" stroke="#83919F"/>
+<text x="64" y="483" text-anchor="start" font-size="14" font-weight="500" fill="#0F172A">Warning</text>
+<text x="302" y="483" text-anchor="end" font-size="13" font-weight="400" fill="#0F172A">#D97706</text>
+<rect x="18" y="508" width="34" height="30" rx="6" fill="#DC2626" fill-opacity="1" stroke="#83919F"/>
+<text x="64" y="528" text-anchor="start" font-size="14" font-weight="500" fill="#0F172A">Danger</text>
+<text x="302" y="528" text-anchor="end" font-size="13" font-weight="400" fill="#0F172A">#DC2626</text>
+<g transform="translate(-320 0)">
+<rect x="640" y="0" width="320" height="562" rx="0" fill="#0F1117" fill-opacity="1" stroke="none"/>
+<text x="658" y="37" text-anchor="start" font-size="20" font-weight="650" fill="#F3F4F6">Dark Slate · Default</text>
+<rect x="658" y="58" width="34" height="30" rx="6" fill="#0F1117" fill-opacity="1" stroke="#83919F"/>
+<text x="704" y="78" text-anchor="start" font-size="14" font-weight="500" fill="#F3F4F6">Background</text>
+<text x="942" y="78" text-anchor="end" font-size="13" font-weight="400" fill="#F3F4F6">#0F1117</text>
+<rect x="658" y="103" width="34" height="30" rx="6" fill="#181B24" fill-opacity="1" stroke="#83919F"/>
+<text x="704" y="123" text-anchor="start" font-size="14" font-weight="500" fill="#F3F4F6">Surface</text>
+<text x="942" y="123" text-anchor="end" font-size="13" font-weight="400" fill="#F3F4F6">#181B24</text>
+<rect x="658" y="148" width="34" height="30" rx="6" fill="#232734" fill-opacity="1" stroke="#83919F"/>
+<text x="704" y="168" text-anchor="start" font-size="14" font-weight="500" fill="#F3F4F6">SurfaceAlt</text>
+<text x="942" y="168" text-anchor="end" font-size="13" font-weight="400" fill="#F3F4F6">#232734</text>
+<rect x="658" y="193" width="34" height="30" rx="6" fill="#2E3446" fill-opacity="1" stroke="#83919F"/>
+<text x="704" y="213" text-anchor="start" font-size="14" font-weight="500" fill="#F3F4F6">Border</text>
+<text x="942" y="213" text-anchor="end" font-size="13" font-weight="400" fill="#F3F4F6">#2E3446</text>
+<rect x="658" y="238" width="34" height="30" rx="6" fill="#3B82F6" fill-opacity="1" stroke="#83919F"/>
+<text x="704" y="258" text-anchor="start" font-size="14" font-weight="500" fill="#F3F4F6">Primary</text>
+<text x="942" y="258" text-anchor="end" font-size="13" font-weight="400" fill="#F3F4F6">#3B82F6</text>
+<rect x="658" y="283" width="34" height="30" rx="6" fill="#FFFFFF" fill-opacity="1" stroke="#83919F"/>
+<text x="704" y="303" text-anchor="start" font-size="14" font-weight="500" fill="#F3F4F6">PrimaryFg</text>
+<text x="942" y="303" text-anchor="end" font-size="13" font-weight="400" fill="#F3F4F6">#FFFFFF</text>
+<rect x="658" y="328" width="34" height="30" rx="6" fill="#F3F4F6" fill-opacity="1" stroke="#83919F"/>
+<text x="704" y="348" text-anchor="start" font-size="14" font-weight="500" fill="#F3F4F6">TextMain</text>
+<text x="942" y="348" text-anchor="end" font-size="13" font-weight="400" fill="#F3F4F6">#F3F4F6</text>
+<rect x="658" y="373" width="34" height="30" rx="6" fill="#9CA3AF" fill-opacity="1" stroke="#83919F"/>
+<text x="704" y="393" text-anchor="start" font-size="14" font-weight="500" fill="#F3F4F6">TextMuted</text>
+<text x="942" y="393" text-anchor="end" font-size="13" font-weight="400" fill="#F3F4F6">#9CA3AF</text>
+<rect x="658" y="418" width="34" height="30" rx="6" fill="#10B981" fill-opacity="1" stroke="#83919F"/>
+<text x="704" y="438" text-anchor="start" font-size="14" font-weight="500" fill="#F3F4F6">Success</text>
+<text x="942" y="438" text-anchor="end" font-size="13" font-weight="400" fill="#F3F4F6">#10B981</text>
+<rect x="658" y="463" width="34" height="30" rx="6" fill="#F59E0B" fill-opacity="1" stroke="#83919F"/>
+<text x="704" y="483" text-anchor="start" font-size="14" font-weight="500" fill="#F3F4F6">Warning</text>
+<text x="942" y="483" text-anchor="end" font-size="13" font-weight="400" fill="#F3F4F6">#F59E0B</text>
+<rect x="658" y="508" width="34" height="30" rx="6" fill="#F87171" fill-opacity="1" stroke="#83919F"/>
+<text x="704" y="528" text-anchor="start" font-size="14" font-weight="500" fill="#F3F4F6">Danger</text>
+<text x="942" y="528" text-anchor="end" font-size="13" font-weight="400" fill="#F3F4F6">#F87171</text>
+</g>
+</svg>

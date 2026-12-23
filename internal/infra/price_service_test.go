@@ -9,6 +9,10 @@ import (
 	"time"
 )
 
+type priceTransport func(*http.Request) (*http.Response, error)
+
+func (f priceTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
 func TestPriceService_CacheAndFallback(t *testing.T) {
 	dir := t.TempDir()
 	db, err := NewCacheDB(dir)
@@ -17,17 +21,17 @@ func TestPriceService_CacheAndFallback(t *testing.T) {
 	}
 
 	var hitCount atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	transport := priceTransport(func(r *http.Request) (*http.Response, error) {
 		hitCount.Add(1)
+		w := httptest.NewRecorder()
 		w.WriteHeader(http.StatusTooManyRequests)
-	}))
-	defer srv.Close()
-
+		return w.Result(), nil
+	})
 	db.Set("price:spot:ETH", `{"symbol":"ETH","usd":3250.5,"change_24h_pct":4.12}`, 60*time.Second)
 	db.Set("price:spot:BTC", `{"symbol":"BTC","usd":98500.0,"change_24h_pct":2.35}`, 60*time.Second)
 
 	svc := NewPriceService(db)
-	svc.httpClient = srv.Client()
+	svc.httpClient = &http.Client{Transport: transport}
 
 	res, err := svc.GetMultiplePrices(context.Background(), []string{"ETH", "BTC"})
 	if err != nil {

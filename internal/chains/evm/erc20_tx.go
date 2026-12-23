@@ -12,7 +12,6 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 )
 
@@ -47,10 +46,10 @@ type ERC20TxReceiptResult struct {
 }
 
 func EncodeERC20Transfer(toHex string, amountRaw *big.Int) ([]byte, error) {
-	if !common.IsHexAddress(toHex) || common.HexToAddress(toHex) == (common.Address{}) {
+	if !common.IsHexAddress(toHex) {
 		return nil, errors.New("无效的收款地址格式")
 	}
-	if amountRaw == nil || amountRaw.Sign() <= 0 || amountRaw.BitLen() > 256 {
+	if amountRaw == nil || amountRaw.Sign() <= 0 {
 		return nil, errors.New("转账数量必须大于 0")
 	}
 	return parsedERC20WriteABI.Pack("transfer", common.HexToAddress(toHex), amountRaw)
@@ -68,9 +67,6 @@ func PreviewERC20Transfer(
 		return nil, err
 	}
 	fromAddr := common.HexToAddress(fromHex)
-	if !common.IsHexAddress(tokenContractHex) || common.HexToAddress(tokenContractHex) == (common.Address{}) {
-		return nil, errors.New("无效的代币合约地址")
-	}
 	contractAddr := common.HexToAddress(tokenContractHex)
 	msg := ethereum.CallMsg{From: fromAddr, To: &contractAddr, Value: big.NewInt(0), Data: callData}
 
@@ -114,57 +110,16 @@ func (s *Service) SendERC20Transfer(
 	if err != nil {
 		return nil, err
 	}
-	privBytes, err := hex.DecodeString(strings.TrimPrefix(privHex, "0x"))
-	if err != nil {
-		return nil, err
+	if !common.IsHexAddress(tokenContractHex) {
+		return nil, errors.New("无效代币合约地址")
 	}
-	defer clear(privBytes)
-	ecdsaKey, err := crypto.ToECDSA(privBytes)
-	if err != nil {
-		return nil, err
-	}
-	fromAddr := crypto.PubkeyToAddress(ecdsaKey.PublicKey)
-	if !common.IsHexAddress(tokenContractHex) || common.HexToAddress(tokenContractHex) == (common.Address{}) {
-		return nil, errors.New("无效的代币合约地址")
-	}
-	contractAddr := common.HexToAddress(tokenContractHex)
-
-	var res *ERC20TxReceiptResult
-	err = s.pool.Execute(fmt.Sprintf("evm_%d", chainID), func(rpcURL string) error {
-		cli, err := ethclient.DialContext(ctx, rpcURL)
-		if err != nil {
-			return err
-		}
-		defer cli.Close()
-		actualID, err := cli.ChainID(ctx)
-		if err != nil {
-			return err
-		}
-		if actualID == nil || actualID.Cmp(new(big.Int).SetUint64(chainID)) != 0 {
-			return errors.New("RPC ChainID 不匹配")
-		}
-		nonce, err := cli.PendingNonceAt(ctx, fromAddr)
-		if err != nil {
-			return err
-		}
-		estGas, err := cli.EstimateGas(ctx, ethereum.CallMsg{From: fromAddr, To: &contractAddr, Data: callData})
-		if err != nil {
-			return err
-		}
-		safeGas := estGas * 115 / 100
-		tx := types.NewTx(&types.DynamicFeeTx{
-			ChainID: new(big.Int).SetUint64(chainID), Nonce: nonce, GasTipCap: tipCapWei, GasFeeCap: feeCapWei,
-			Gas: safeGas, To: &contractAddr, Value: big.NewInt(0), Data: callData,
-		})
-		signed, err := types.SignTx(tx, types.LatestSignerForChainID(new(big.Int).SetUint64(chainID)), ecdsaKey)
-		if err != nil {
-			return err
-		}
-		if err := cli.SendTransaction(ctx, signed); err != nil {
-			return err
-		}
-		res = &ERC20TxReceiptResult{TxHash: signed.Hash().Hex(), Nonce: nonce, GasLimit: safeGas, CalldataHex: "0x" + hex.EncodeToString(callData)}
+	var result *ERC20TxReceiptResult
+	hash, err := s.SignAndSendETH(ctx, chainID, privHex, tokenContractHex, big.NewInt(0), tipCapWei, feeCapWei, callData, func(hash string, nonce, gasLimit uint64) error {
+		result = &ERC20TxReceiptResult{TxHash: hash, Nonce: nonce, GasLimit: gasLimit, CalldataHex: "0x" + hex.EncodeToString(callData)}
 		return nil
 	})
-	return res, err
+	if hash == "" {
+		return nil, err
+	}
+	return result, err
 }

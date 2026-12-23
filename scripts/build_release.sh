@@ -25,6 +25,11 @@ warn() {
 write_macos_plist() {
     local plist_path="$1"
     local clean_ver="${VERSION#v}"
+    # Keep release qualifiers in the archive name and window title.
+    clean_ver="${clean_ver%%[-+]*}"
+    if [[ ! "$clean_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        clean_ver="0.0.0"
+    fi
     cat > "${plist_path}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -72,6 +77,12 @@ package_macos_app() {
         cp "assets/icon.icns" "${app_bundle}/Contents/Resources/icon.icns"
     fi
 
+    # Optional local bundle integrity for internal macOS QA only.
+    if [[ "${MACOS_ADHOC:-0}" == "1" ]]; then
+        codesign --force --sign - --timestamp=none "${app_bundle}"
+        codesign --verify --strict "${app_bundle}"
+    fi
+
     local out_zip="${DIST_DIR}/${APP_NAME}-${VERSION}-macos-${arch_label}.zip"
     rm -f "${out_zip}"
     (cd "${stage_dir}" && zip -r -q "../$(basename "${out_zip}")" "${APP_NAME}.app")
@@ -84,10 +95,10 @@ build_macos() {
     local bin_amd64="${DIST_DIR}/${BIN_NAME}-darwin-amd64"
 
     log "编译 macOS Apple Silicon (darwin/arm64)..."
-    CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS_COMMON}" -o "${bin_arm64}" "${MAIN_PKG}"
+    CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -mod=readonly -trimpath -ldflags="${LDFLAGS_COMMON}" -o "${bin_arm64}" "${MAIN_PKG}"
 
     log "编译 macOS Intel (darwin/amd64)..."
-    CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS_COMMON}" -o "${bin_amd64}" "${MAIN_PKG}"
+    CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="${LDFLAGS_COMMON}" -o "${bin_amd64}" "${MAIN_PKG}"
 
     package_macos_app "arm64" "${bin_arm64}"
     package_macos_app "amd64" "${bin_amd64}"
@@ -113,7 +124,7 @@ build_windows() {
         mkdir -p "${stage_dir}"
 
         log "编译 Windows (${arch}, 无控制台 GUI 模式)..."
-        CGO_ENABLED=0 GOOS=windows GOARCH="${arch}" go build -trimpath -ldflags="${LDFLAGS_WINDOWS}" -o "${exe_path}" "${MAIN_PKG}"
+        CGO_ENABLED=0 GOOS=windows GOARCH="${arch}" go build -mod=readonly -trimpath -ldflags="${LDFLAGS_WINDOWS}" -o "${exe_path}" "${MAIN_PKG}"
 
         local out_zip="${DIST_DIR}/${APP_NAME}-${VERSION}-windows-${arch}.zip"
         rm -f "${out_zip}"
@@ -131,7 +142,7 @@ build_linux() {
         mkdir -p "${stage_dir}"
 
         log "编译 Linux (${arch})..."
-        CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -ldflags="${LDFLAGS_COMMON}" -o "${bin_path}" "${MAIN_PKG}"
+        CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -mod=readonly -trimpath -ldflags="${LDFLAGS_COMMON}" -o "${bin_path}" "${MAIN_PKG}"
         chmod +x "${bin_path}"
 
         cat > "${stage_dir}/${BIN_NAME}.desktop" <<EOF

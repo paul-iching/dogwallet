@@ -1,5 +1,3 @@
-> 本仓库按 RC6 规格在 GitHub 上重写。尚未达到规格中的生产就绪标准。Go 1.27.3 + Argon2id v2/v3、WalletConnect 仅内存、SOL 仅 finalized、主题仅 dark_slate/light_clean。
-
 # DogWallet Native 需求文档 (Requirements Specification)
 
 ## 1. 文档概述
@@ -55,7 +53,7 @@
 ## 3. 配置化需求 (`config.json`)
 
 为避免关键运行参数散落硬编码，系统需通过 `config.json` 提供集中化配置能力：
-- **CR-01 多路径加载与局部覆盖**：支持 `-config`、`DOGWALLET_CONFIG`、`./config.json`、`~/.dogwallet-native/config.json` 四级查找；支持仅编写部分 JSON 字段，其余字段自动回退默认值；缺失可选配置文件时不阻塞启动。
+- **CR-01 多路径加载与局部覆盖**：支持 `-config`、`DOGWALLET_CONFIG`、`./config.json`、`~/.gg-rc6/config.json` 四级查找；支持仅编写部分 JSON 字段，其余字段自动回退默认值；缺失可选配置文件时不阻塞启动。
 - **CR-02 环境变量覆盖**：支持 `WC_PROJECT_ID` 覆盖 `walletconnect.project_id`。
 - **CR-03 可配置范围**：
   - `app`：数据目录（支持 `~` 展开）、窗口标题、初始宽高。

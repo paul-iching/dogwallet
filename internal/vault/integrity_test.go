@@ -1,6 +1,12 @@
 package vault
 
 import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha512"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,211 +15,191 @@ import (
 	"testing"
 
 	"dogwallet/internal/model"
+
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/gagliardetto/solana-go"
 	"github.com/tyler-smith/go-bip39"
+	"golang.org/x/crypto/pbkdf2"
 )
 
-func TestCreateWalletUsesArgon2idAndRejectsShortPassword(t *testing.T) {
-	mgr, err := NewManager(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	mnem, err := GenerateMnemonic12()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mgr.CreateFromMnemonic(mnem, "shortpass"); !errors.Is(err, ErrPasswordTooShort) {
-		t.Fatalf("expected short password error, got %v", err)
-	}
-	acc, err := mgr.CreateFromMnemonic(mnem, "StrongPass123!")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if mgr.Version() != 2 {
-		t.Fatalf("new wallet should be v2, got %d", mgr.Version())
-	}
-	if acc.Addresses.BTCLegacy == "" || acc.Addresses.BTCNested == "" || acc.Addresses.BTCTaproot == "" || acc.Addresses.BTCNative == "" {
-		t.Fatalf("expected four BTC address types: %+v", acc.Addresses)
-	}
-	if !isArgon2Blob(mgr.data.PasswordVerify) {
-		t.Fatal("password verify blob should use argon2id")
-	}
-	if mgr.data.Integrity == nil {
-		t.Fatal("v2 wallet must have integrity ciphertext")
-	}
-}
-
-func TestV1UnlockDoesNotRewriteAndChangePasswordUpgrades(t *testing.T) {
-	dir := t.TempDir()
-	mnem := mustMnemonic(t)
-	password := "oldpass12ab"
-	if err := writeV1Store(dir, mnem, password); err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(filepath.Join(dir, "wallet-store.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	mgr, err := NewManager(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.VerifyPassword(password); err != nil {
-		t.Fatalf("v1 unlock failed: %v", err)
-	}
-	after, err := os.ReadFile(filepath.Join(dir, "wallet-store.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(before) != string(after) {
-		t.Fatal("unlocking v1 must not rewrite the store")
-	}
-	if _, err := mgr.ImportWatchWallet("watch", model.AccountAddresses{ETH: "0xabc"}); !errors.Is(err, ErrUpgradeRequired) {
-		t.Fatalf("v1 add account should require upgrade, got %v", err)
-	}
-	oldSOL := mgr.GetAccounts()[0].Addresses.SOL
-	if err := mgr.ChangePassword(password, "NewPass456789"); err != nil {
-		t.Fatal(err)
-	}
-	if mgr.Version() != 2 {
-		t.Fatalf("change password should upgrade to v2, got %d", mgr.Version())
-	}
-	if err := mgr.VerifyPassword(password); err == nil {
-		t.Fatal("old password should fail after upgrade")
-	}
-	if err := mgr.VerifyPassword("NewPass456789"); err != nil {
-		t.Fatal(err)
-	}
-	if got := mgr.GetAccounts()[0].Addresses.SOL; got != oldSOL {
-		t.Fatalf("SOL key/address must be preserved, %s vs %s", got, oldSOL)
-	}
-}
-
-func TestSecondMnemonicRequiresConfirmThenWritesV3(t *testing.T) {
-	mgr, err := NewManager(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	m1 := mustMnemonic(t)
-	if _, err := mgr.CreateFromMnemonic(m1, "StrongPass123!"); err != nil {
-		t.Fatal(err)
-	}
-	m2 := mustMnemonic(t)
-	for m2 == m1 {
-		m2 = mustMnemonic(t)
-	}
-	if _, err := mgr.AddMnemonicAccount("Second", m2, "StrongPass123!", false); !errors.Is(err, ErrUpgradeConfirmationRequired) {
-		t.Fatalf("expected confirm error, got %v", err)
-	}
-	if mgr.Version() != 2 {
-		t.Fatal("failed confirm must keep v2")
-	}
-	acc2, err := mgr.AddMnemonicAccount("Second", m2, "StrongPass123!", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if mgr.Version() != 3 {
-		t.Fatalf("expected v3, got %d", mgr.Version())
-	}
-	got, err := mgr.ExportMnemonicForAccount(acc2.ID, "StrongPass123!")
-	if err != nil || got != m2 {
-		t.Fatalf("v3 export mismatch: %q %v", got, err)
-	}
-}
-
-func TestIntegrityDetectsTamperedAddress(t *testing.T) {
-	dir := t.TempDir()
-	mgr, err := NewManager(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mgr.CreateFromMnemonic(mustMnemonic(t), "StrongPass123!"); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(filepath.Join(dir, "wallet-store.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sf model.WalletStoreFile
-	if err := json.Unmarshal(raw, &sf); err != nil {
-		t.Fatal(err)
-	}
-	sf.Accounts[0].Addresses.ETH = "0xDEAD"
-	tampered, _ := json.MarshalIndent(sf, "", "  ")
-	if err := os.WriteFile(filepath.Join(dir, "wallet-store.json"), tampered, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := NewManager(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = reopened.VerifyPassword("StrongPass123!")
-	if err == nil || !strings.Contains(err.Error(), "完整性") {
-		t.Fatalf("expected integrity failure, got %v", err)
-	}
-}
-
-func writeV1Store(dir, mnemonic, password string) error {
-	seed := bip39.NewSeed(mnemonic, "")
-	ethAddr, ethPriv, err := deriveETHFromSeed(seed)
-	if err != nil {
-		return err
-	}
-	btcAddrs, btcWIF, err := deriveBTCSetFromSeed(seed)
-	if err != nil {
-		return err
-	}
-	solAddr, solPriv, err := deriveSOLFromSeed(seed)
-	if err != nil {
-		return err
-	}
-	verify, err := encryptPBKDF2([]byte("OK"), password)
-	if err != nil {
-		return err
-	}
-	mnemBlob, err := encryptPBKDF2([]byte(mnemonic), password)
-	if err != nil {
-		return err
-	}
-	ethBlob, err := encryptPBKDF2([]byte(ethPriv), password)
-	if err != nil {
-		return err
-	}
-	btcBlob, err := encryptPBKDF2([]byte(btcWIF), password)
-	if err != nil {
-		return err
-	}
-	solBlob, err := encryptPBKDF2([]byte(solPriv), password)
-	if err != nil {
-		return err
-	}
-	btcAddrs.ETH = ethAddr
-	btcAddrs.SOL = solAddr
-	store := model.WalletStoreFile{
-		Version:        1,
-		PasswordVerify: verify,
-		Mnemonic:       &mnemBlob,
-		Accounts: []model.AccountMeta{{
-			ID:        "acc-v1",
-			Name:      "Legacy",
-			Type:      model.AccountMnemonic,
-			Addresses: btcAddrs,
-		}},
-		EthKeys: map[string]model.EncryptedBlob{"acc-v1": ethBlob},
-		BtcKeys: map[string]model.EncryptedBlob{"acc-v1": btcBlob},
-		SolKeys: map[string]model.EncryptedBlob{"acc-v1": solBlob},
-	}
-	raw, err := json.MarshalIndent(store, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, "wallet-store.json"), raw, 0o600)
-}
-
-func mustMnemonic(t *testing.T) string {
+// Independent fixture using the original v1 file and cipher, not EncryptData.
+func legacyBlob(t *testing.T, plain, pass string) model.EncryptedBlob {
 	t.Helper()
-	m, err := GenerateMnemonic12()
+	salt, nonce := make([]byte, 16), make([]byte, 12)
+	rand.Read(salt)
+	rand.Read(nonce)
+	block, err := aes.NewCipher(pbkdf2.Key([]byte(pass), salt, 100000, 32, sha512.New))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return m
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return model.EncryptedBlob{Iterations: 100000, SaltHex: hex.EncodeToString(salt), NonceHex: hex.EncodeToString(nonce), CiphertextHex: hex.EncodeToString(gcm.Seal(nil, nonce, []byte(plain), nil))}
+}
+
+func TestLegacyMigrationAndIntegrity(t *testing.T) {
+	const old = "test-old"
+	const next = "long-new-test-password"
+	dir := t.TempDir()
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := hex.EncodeToString(crypto.FromECDSA(key))
+	addr := crypto.PubkeyToAddress(key.PublicKey).Hex()
+	acc := model.AccountMeta{ID: "id", Name: "original", Type: model.AccountPrivateKey, Addresses: model.AccountAddresses{ETH: addr}}
+	data := model.WalletStoreFile{Version: 1, PasswordVerify: legacyBlob(t, "OK", old), Accounts: []model.AccountMeta{acc}, EthKeys: map[string]model.EncryptedBlob{"id": legacyBlob(t, secret, old)}}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "wallet-store.json")
+	if err = os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	open := func() *Manager {
+		m, e := NewManager(dir)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return m
+	}
+	m := open()
+	if err = m.VerifyPassword(old); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(raw, after) {
+		t.Fatal("v1 rewritten at unlock")
+	}
+	m.data.Accounts[0].Addresses.ETH = "0x" + strings.Repeat("1", 40)
+	if !errors.Is(m.ChangePassword(old, next), errIntegrity) {
+		t.Fatal("migrated an unbound key")
+	}
+	m = open()
+	if err = m.ChangePassword(old, next); err != nil {
+		t.Fatal(err)
+	}
+	stale := open()
+	m = open()
+	if m.data.Version != 2 || m.data.EthKeys["id"].KDF != argonProfile {
+		t.Fatal("incorrect migration")
+	}
+	if got, e := m.ExportPrivateKey("id", "ETH", next); e != nil || got != secret {
+		t.Fatal("migration changed key")
+	}
+	if err = m.RenameAccount("id", "current"); err != nil {
+		t.Fatal(err)
+	}
+	if stale.VerifyPassword(next) == nil {
+		t.Fatal("stale copy authorized")
+	}
+	if stale.RenameAccount("id", "stale") == nil || open().data.Accounts[0].Name != "current" {
+		t.Fatal("stale write")
+	}
+	if err = open().VerifyPassword(next); err != nil {
+		t.Fatal(err)
+	}
+	m.data.Accounts[0].Addresses.ETH = "0x" + strings.Repeat("2", 40)
+	if !errors.Is(m.VerifyPassword(next), errIntegrity) {
+		t.Fatal("accepted modified identity")
+	}
+	// Even a consistently sealed but misbound record must never reach a signer.
+	m.data.PasswordVerify, err = EncryptData(manifest(m.data), next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = m.WithDecryptedSecret("id", "ETH", next, func([]byte) error { t.Fatal("released wrong secret"); return nil })
+	if err == nil {
+		t.Fatal("accepted mismatched key")
+	}
+}
+
+func TestRejectMalformedStore(t *testing.T) {
+	b := legacyBlob(t, "OK", "old")
+	for _, mutate := range []func(*model.EncryptedBlob){
+		func(b *model.EncryptedBlob) { b.NonceHex = "00" },
+		func(b *model.EncryptedBlob) { b.SaltHex = "00" },
+		func(b *model.EncryptedBlob) { b.Iterations = 1 << 30 },
+		func(b *model.EncryptedBlob) { b.KDF = "other" },
+		func(b *model.EncryptedBlob) { b.CiphertextHex = "00" },
+	} {
+		bad := b
+		mutate(&bad)
+		if _, err := DecryptData(bad, "old"); err == nil {
+			t.Fatal("accepted malformed cipher parameters")
+		}
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, "wallet-store.json")); err != nil {
+		t.Skip(err)
+	}
+	if _, err := NewManager(dir); err == nil {
+		t.Fatal("accepted symlink")
+	}
+}
+
+func TestLegacyRandomSolanaSurvivesUpgrade(t *testing.T) {
+	const pass = "legacy-pass"
+	const next = "new-test-password"
+	words, err := GenerateMnemonic12()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := bip39.NewSeed(words, "")
+	defer clear(seed)
+	eth, ethKey, err := deriveETHFromSeed(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	btc, btcKey, err := deriveBTCFromSeed(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sol := solana.NewWallet()
+	addresses := model.AccountAddresses{ETH: eth, BTC: btc, SOL: sol.PublicKey().String()}
+	mnemonic := legacyBlob(t, words, pass)
+	data := model.WalletStoreFile{Version: 1, PasswordVerify: legacyBlob(t, "OK", pass), Mnemonic: &mnemonic,
+		Accounts: []model.AccountMeta{{ID: "legacy", Name: "legacy", Type: model.AccountMnemonic, Addresses: addresses}},
+		EthKeys:  map[string]model.EncryptedBlob{"legacy": legacyBlob(t, ethKey, pass)},
+		BtcKeys:  map[string]model.EncryptedBlob{"legacy": legacyBlob(t, btcKey, pass)},
+		SolKeys:  map[string]model.EncryptedBlob{"legacy": legacyBlob(t, sol.PrivateKey.String(), pass)}}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err = os.WriteFile(filepath.Join(dir, "wallet-store.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = m.ChangePassword(pass, next); err != nil {
+		t.Fatal(err)
+	}
+	m, err = NewManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.NeedsUpgrade() || m.GetAccounts()[0].Addresses != addresses {
+		t.Fatal("changed legacy identity")
+	}
+	for chain, want := range map[string]string{"ETH": ethKey, "BTC": btcKey, "SOL": sol.PrivateKey.String()} {
+		if got, e := m.ExportPrivateKey("legacy", chain, next); e != nil || got != want {
+			t.Fatalf("failed %s recovery", chain)
+		}
+	}
+	if got, e := m.ExportMnemonic("legacy", next); e != nil || got != words {
+		t.Fatal("mnemonic changed")
+	}
+}
+
+func TestNewPasswordLengthCountsCharacters(t *testing.T) {
+	if validNewPassword("短密码测试") || validNewPassword("             ") || !validNewPassword("longer-password") {
+		t.Fatal("invalid new password check")
+	}
 }

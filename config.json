@@ -1,6 +1,6 @@
 {
   "app": {
-    "data_dir": "~/.dogwallet-native",
+    "data_dir": "~/.gg-rc6",
     "window_title": "DogWallet",
     "window_width": 460,
     "window_height": 760

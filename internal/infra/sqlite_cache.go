@@ -46,19 +46,6 @@ type CustomTokenRecord struct {
 	AddedAt         int64  `json:"added_at"`
 }
 
-type WCSessionRecord struct {
-	Topic             string   `json:"topic"`
-	PairingTopic      string   `json:"pairing_topic"`
-	SymKeyHex         string   `json:"sym_key_hex"`
-	PeerName          string   `json:"peer_name"`
-	PeerURL           string   `json:"peer_url"`
-	PeerIcon          string   `json:"peer_icon"`
-	ApprovedAcctsJSON string   `json:"approved_accts_json"`
-	ApprovedAccts     []string `json:"-"`
-	Expiry            int64    `json:"expiry"`
-	CreatedAt         int64    `json:"created_at"`
-}
-
 type CacheDB struct {
 	mu sync.Mutex
 	db *sql.DB
@@ -73,7 +60,22 @@ func NewCacheDB(dataDir string) (*CacheDB, error) {
 	db.SetMaxOpenConns(1)
 
 	schema := `
-	CREATE TABLE IF NOT EXISTS kv_cache (
+ CREATE TABLE IF NOT EXISTS bitcoin_preferences (
+ account_id TEXT PRIMARY KEY, purpose INTEGER NOT NULL CHECK(purpose IN (44,49,84,86)));
+ CREATE TABLE IF NOT EXISTS bitcoin_activity (
+ account_id TEXT NOT NULL,address TEXT NOT NULL,hash TEXT NOT NULL,
+ direction TEXT NOT NULL,from_address TEXT NOT NULL,to_address TEXT NOT NULL,
+ amount_display TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(account_id,address,hash));
+ CREATE INDEX IF NOT EXISTS bitcoin_activity_recent ON bitcoin_activity(account_id,address,created_at DESC);
+
+	CREATE TABLE IF NOT EXISTS receipts (
+ account_id TEXT NOT NULL, chain TEXT NOT NULL, chain_id INTEGER NOT NULL, hash TEXT NOT NULL,
+ asset TEXT NOT NULL, from_address TEXT NOT NULL, to_address TEXT NOT NULL, amount_display TEXT NOT NULL, created_at INTEGER NOT NULL,
+ PRIMARY KEY(account_id,chain,chain_id,hash,asset));
+ CREATE INDEX IF NOT EXISTS receipts_recent ON receipts(account_id,created_at DESC);
+ CREATE TABLE IF NOT EXISTS portfolio_marks(
+ account_id TEXT NOT NULL, stamp INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(account_id,stamp));
+ CREATE TABLE IF NOT EXISTS kv_cache (
 		cache_key  TEXT PRIMARY KEY,
 		payload    TEXT NOT NULL,
 		expires_at INTEGER NOT NULL
@@ -104,6 +106,7 @@ func NewCacheDB(dataDir string) (*CacheDB, error) {
 		updated_at       INTEGER NOT NULL
 	);
 	CREATE INDEX IF NOT EXISTS idx_tx_account_time ON transactions(account_id, created_at DESC);
+ CREATE INDEX IF NOT EXISTS transactions_btc_scope ON transactions(account_id,chain,from_address,created_at DESC);
 	CREATE INDEX IF NOT EXISTS idx_tx_status ON transactions(status);
 
 	CREATE TABLE IF NOT EXISTS custom_tokens (
@@ -144,45 +147,6 @@ func NewCacheDB(dataDir string) (*CacheDB, error) {
 		created_at          INTEGER NOT NULL
 	);
 	CREATE INDEX IF NOT EXISTS idx_wc_sessions_expiry ON wc_sessions(expiry);
-
-	CREATE TABLE IF NOT EXISTS receipts (
-		id           TEXT PRIMARY KEY,
-		account_id   TEXT NOT NULL,
-		chain        TEXT NOT NULL,
-		chain_id     INTEGER NOT NULL DEFAULT 0,
-		hash         TEXT NOT NULL,
-		asset        TEXT NOT NULL DEFAULT '',
-		amount       TEXT NOT NULL DEFAULT '',
-		from_address TEXT NOT NULL DEFAULT '',
-		to_address   TEXT NOT NULL DEFAULT '',
-		created_at   INTEGER NOT NULL,
-		UNIQUE(account_id, chain, chain_id, hash, asset)
-	);
-	CREATE INDEX IF NOT EXISTS idx_receipts_account ON receipts(account_id, created_at DESC);
-
-	CREATE TABLE IF NOT EXISTS bitcoin_activity (
-		account_id TEXT NOT NULL,
-		address    TEXT NOT NULL,
-		hash       TEXT NOT NULL,
-		net_sats   INTEGER NOT NULL DEFAULT 0,
-		created_at INTEGER NOT NULL,
-		PRIMARY KEY(account_id, address, hash)
-	);
-
-	CREATE TABLE IF NOT EXISTS portfolio_marks (
-		id          INTEGER PRIMARY KEY AUTOINCREMENT,
-		account_id  TEXT NOT NULL,
-		scope       TEXT NOT NULL,
-		btc_address TEXT NOT NULL DEFAULT '',
-		eth_qty     REAL NOT NULL DEFAULT 0,
-		btc_qty     REAL NOT NULL DEFAULT 0,
-		sol_qty     REAL NOT NULL DEFAULT 0,
-		eth_usd     REAL NOT NULL DEFAULT 0,
-		btc_usd     REAL NOT NULL DEFAULT 0,
-		sol_usd     REAL NOT NULL DEFAULT 0,
-		created_at  INTEGER NOT NULL
-	);
-	CREATE INDEX IF NOT EXISTS idx_marks_account ON portfolio_marks(account_id, created_at);
 	`
 	if _, err := db.Exec(schema); err != nil {
 		return nil, err
@@ -190,16 +154,8 @@ func NewCacheDB(dataDir string) (*CacheDB, error) {
 
 	c := &CacheDB{db: db}
 	c.seedDefaultChains()
-	_, _ = db.Exec(`DELETE FROM wc_sessions`)
 	go c.backgroundCleanup()
 	return c, nil
-}
-
-func (c *CacheDB) DeleteAllWCSessions() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_, err := c.db.Exec(`DELETE FROM wc_sessions`)
-	return err
 }
 
 func (c *CacheDB) Get(key string) (string, bool) {
@@ -313,8 +269,12 @@ func (c *CacheDB) ListTransactionsByAccount(accountID string, limit, offset int)
 		SELECT hash, account_id, chain, chain_id, direction, from_address, to_address,
 		       amount_display, fee_display, status, nonce, raw_tx_hex, prev_inputs_json,
 		       first_input, can_rbf, created_at, updated_at
-		FROM transactions WHERE account_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?
-	`, accountID, limit, offset)
+		FROM transactions WHERE account_id = ?
+ UNION ALL
+ SELECT hash,account_id,chain,chain_id,'in',from_address,to_address,amount_display,'','confirmed',0,'','','',0,created_at,created_at
+ FROM receipts WHERE account_id = ?
+ ORDER BY created_at DESC, hash DESC,amount_display DESC LIMIT ? OFFSET ?
+ `, accountID, accountID, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -406,61 +366,6 @@ func (c *CacheDB) ListCustomTokens(chain string, chainID uint64) ([]CustomTokenR
 	return tokens, rows.Err()
 }
 
-func (c *CacheDB) UpsertWCSession(rec WCSessionRecord) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if rec.CreatedAt == 0 {
-		rec.CreatedAt = time.Now().Unix()
-	}
-	if rec.ApprovedAcctsJSON == "" {
-		raw, err := json.Marshal(rec.ApprovedAccts)
-		if err != nil {
-			return err
-		}
-		rec.ApprovedAcctsJSON = string(raw)
-	}
-	_, err := c.db.Exec(`
-		INSERT INTO wc_sessions (
-			topic, pairing_topic, sym_key_hex, peer_name, peer_url, peer_icon,
-			approved_accts_json, expiry, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(topic) DO UPDATE SET
-			sym_key_hex = excluded.sym_key_hex,
-			peer_name = excluded.peer_name,
-			peer_url = excluded.peer_url,
-			peer_icon = excluded.peer_icon,
-			approved_accts_json = excluded.approved_accts_json,
-			expiry = excluded.expiry
-	`, rec.Topic, rec.PairingTopic, rec.SymKeyHex, rec.PeerName, rec.PeerURL, rec.PeerIcon, rec.ApprovedAcctsJSON, rec.Expiry, rec.CreatedAt)
-	return err
-}
-
-func (c *CacheDB) ListValidWCSessions() ([]WCSessionRecord, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := time.Now().Unix()
-	_, _ = c.db.Exec(`DELETE FROM wc_sessions WHERE expiry <= ?`, now)
-	rows, err := c.db.Query(`
-		SELECT topic, pairing_topic, sym_key_hex, peer_name, peer_url, peer_icon,
-		       approved_accts_json, expiry, created_at
-		FROM wc_sessions WHERE expiry > ? ORDER BY created_at DESC
-	`, now)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var sessions []WCSessionRecord
-	for rows.Next() {
-		var r WCSessionRecord
-		if err := rows.Scan(&r.Topic, &r.PairingTopic, &r.SymKeyHex, &r.PeerName, &r.PeerURL, &r.PeerIcon, &r.ApprovedAcctsJSON, &r.Expiry, &r.CreatedAt); err != nil {
-			return nil, err
-		}
-		_ = json.Unmarshal([]byte(r.ApprovedAcctsJSON), &r.ApprovedAccts)
-		sessions = append(sessions, r)
-	}
-	return sessions, rows.Err()
-}
-
 func (c *CacheDB) DeleteWCSession(topic string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -475,7 +380,7 @@ func (c *CacheDB) SaveChain(cfg model.ChainConfig) error {
 	if err != nil {
 		return err
 	}
-	_, err = c.db.Exec(`INSERT OR REPLACE INTO evm_chains(chain_id, config_json) VALUES(?, ?)`, cfg.ChainID, string(raw))
+	_, err = c.db.Exec(`INSERT INTO evm_chains(chain_id, config_json) VALUES(?, ?)`, cfg.ChainID, string(raw))
 	return err
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -24,6 +25,15 @@ func TestERC20Permit_SignAndEcrecover(t *testing.T) {
 	td, preview, err := ParseSignTypedDataV4Params(paramsTuple, expectedAddr.Hex(), 1)
 	if err != nil {
 		t.Fatalf("ParseSignTypedDataV4Params 失败: %v", err)
+	}
+	if _, e := signTypedData(td, privHex, "0x"+strings.Repeat("1", 40)); e == nil {
+		t.Fatal("accepted wrong signing key")
+	}
+	for _, bad := range []string{strings.Replace(permitJSON, `"1000"`, `9007199254740993`, 1), strings.Replace(permitJSON, `"name":"chainId"`, `"name":"other"`, 1)} {
+		tuple, _ := json.Marshal([]string{expectedAddr.Hex(), bad})
+		if _, _, e := ParseSignTypedDataV4Params(tuple, expectedAddr.Hex(), 1); e == nil {
+			t.Fatal("unsafe typed data accepted")
+		}
 	}
 	sigHex, err := SignTypedDataV4(td, privHex)
 	if err != nil {

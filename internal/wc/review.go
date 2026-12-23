@@ -4,7 +4,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -13,8 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 )
 
-const SignReviewWindow = 2 * time.Minute
-
+// Peer metadata is self-reported. Display the parsed origin separately.
 func Origin(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || strings.IndexFunc(u.Host, func(r rune) bool { return r > 127 }) >= 0 {
@@ -23,32 +24,12 @@ func Origin(raw string) string {
 	return "https://" + u.Host
 }
 
-func ReviewSignRequest(ev SignRequestEvent, approvedAccount string, now time.Time) error {
-	if ev.ReceivedAt.IsZero() {
-		ev.ReceivedAt = now
+func chainNumber(s string) uint64 {
+	v, err := strconv.ParseUint(strings.TrimPrefix(s, "eip155:"), 10, 64)
+	if err != nil || fmt.Sprintf("eip155:%d", v) != s {
+		return 0
 	}
-	if now.Sub(ev.ReceivedAt) > SignReviewWindow {
-		return errors.New("签名请求已超过两分钟复核窗口")
-	}
-	if Origin(ev.PeerURL) == "" {
-		return errors.New("无法显示安全的 DApp 来源，已拒绝签名")
-	}
-	if strings.TrimSpace(approvedAccount) == "" {
-		return errors.New("未选择已批准账户")
-	}
-	if ev.ChainID == 0 {
-		return errors.New("无法显示签名网络")
-	}
-	if len(ev.RawParams) > 32768 {
-		return errors.New("请求超出显示限制")
-	}
-	if containsUnsafeJSONNumber(ev.RawParams) {
-		return errors.New("签名内容包含无法安全显示的高精度数字")
-	}
-	if strings.TrimSpace(ev.Summary) == "" {
-		return errors.New("无法安全显示签名内容")
-	}
-	return nil
+	return v
 }
 
 func personalMessage(raw json.RawMessage, owner string) ([]byte, error) {
@@ -72,60 +53,45 @@ func personalMessage(raw json.RawMessage, owner string) ([]byte, error) {
 	return msg, nil
 }
 
-func containsUnsafeJSONNumber(raw json.RawMessage) bool {
-	if len(raw) == 0 {
-		return false
+func (c *Client) Review(req SignRequestEvent, owner string) (origin, content string, err error) {
+	c.mu.Lock()
+	sess := c.sessions[req.SessionTopic]
+	c.mu.Unlock()
+	if !req.ExpiresAt.IsZero() && !time.Now().Before(req.ExpiresAt) {
+		return "", "", errors.New("签名请求已过期")
 	}
-	s := string(raw)
-	inStr := false
-	esc := false
-	var num strings.Builder
-	flush := func() bool {
-		n := num.String()
-		num.Reset()
-		if n == "" {
-			return false
-		}
-		if strings.ContainsAny(n, ".eE") && len(n) > 18 {
-			return true
-		}
-		digits := 0
-		for _, r := range n {
-			if unicode.IsDigit(r) {
-				digits++
-			}
-		}
-		return digits > 21
+	if sess == nil || sess.Expiry <= time.Now().Unix() || req.ChainID == 0 || Origin(sess.PeerURL) == "" {
+		return "", "", errors.New("会话已失效或来源无法识别")
 	}
-	for _, r := range s {
-		if inStr {
-			if esc {
-				esc = false
-				continue
-			}
-			if r == '\\' {
-				esc = true
-				continue
-			}
-			if r == '"' {
-				inStr = false
-			}
-			continue
-		}
-		if r == '"' {
-			if flush() {
-				return true
-			}
-			inStr = true
-			continue
-		}
-		if unicode.IsDigit(r) || r == '.' || r == 'e' || r == 'E' || r == '+' || r == '-' {
-			num.WriteRune(r)
-			continue
-		}
-		if flush() {
-			return true
+	allowed := false
+	for _, acct := range sess.ApprovedAccts {
+		if strings.EqualFold(acct, fmt.Sprintf("eip155:%d:%s", req.ChainID, owner)) {
+			allowed = true
+			break
 		}
 	}
-	return flush()
+	if !allowed || len(req.RawParams) > 32768 {
+		return "", "", errors.New("账户或网络未授权，或请求超出显示限制")
+	}
+	origin = Origin(sess.PeerURL)
+	switch req.Method {
+	case "personal_sign":
+		msg, e := personalMessage(req.RawParams, owner)
+		if e != nil {
+			return origin, "", e
+		}
+		return origin, string(msg), nil
+	case "eth_signTypedData_v4":
+		td, preview, e := ParseSignTypedDataV4Params(req.RawParams, owner, req.ChainID)
+		if e != nil || preview.DomainChainID != req.ChainID {
+			return origin, "", errors.New("结构化签名内容或域网络不匹配")
+		}
+		data, e := json.MarshalIndent(td, "", "  ")
+		if len(data) > 65536 || strings.IndexFunc(string(data), func(r rune) bool { return unicode.Is(unicode.Cf, r) }) >= 0 {
+			return origin, "", errors.New("结构化签名无法安全显示")
+		}
+		return origin, string(data), e
+	default:
+		return origin, "", errors.New("该请求类型暂不支持签名")
+	}
 }
