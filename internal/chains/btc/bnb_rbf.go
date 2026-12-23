@@ -54,11 +54,17 @@ func SelectCoinsBnB(utxos []UTXO, targetSats int64, feeRateSatVB int64) (*CoinSe
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ValueSats > sorted[j].ValueSats })
 
 	const dustLimit int64 = 546
+	const maxBnBNodes = 10_000
 	var bestSel []UTXO
 	var bestWaste int64 = 1<<62 - 1
+	var visited int
 
 	var dfs func(idx int, curSum int64, chosen []UTXO)
 	dfs = func(idx int, curSum int64, chosen []UTXO) {
+		if visited >= maxBnBNodes {
+			return
+		}
+		visited++
 		if len(chosen) > 0 {
 			feeNoChange := estimateP2WPKHVBytes(len(chosen), 1) * feeRateSatVB
 			diff := curSum - (targetSats + feeNoChange)

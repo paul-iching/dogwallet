@@ -10,13 +10,12 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/ethclient/simulated"
 )
 
 type simTestEnv struct {
 	backend    *simulated.Backend
-	client     *ethclient.Client
+	client     simulated.Client
 	privHex    string
 	senderAddr common.Address
 	recipient  common.Address
@@ -33,11 +32,11 @@ func newSimTestEnv(t *testing.T) *simTestEnv {
 	backend := simulated.NewBackend(types.GenesisAlloc{senderAddr: {Balance: initialBalance}})
 	t.Cleanup(func() { _ = backend.Close() })
 
-	chainID, _ := backend.Client().ChainID(context.Background())
-	stdEthClient := ethclient.NewClient(backend.Client().Client())
+	cli := backend.Client()
+	chainID, _ := cli.ChainID(context.Background())
 
 	return &simTestEnv{
-		backend: backend, client: stdEthClient,
+		backend: backend, client: cli,
 		privHex: hex.EncodeToString(crypto.FromECDSA(privKey)),
 		senderAddr: senderAddr, recipient: recipientAddr, chainID: chainID,
 	}

@@ -30,9 +30,22 @@ func TestParseToken2022MintTLVAndATA(t *testing.T) {
 
 	wallet := solana.MustPublicKeyFromBase58("9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin")
 	mint := solana.MustPublicKeyFromBase58("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
-	classic, _, _ := solana.FindAssociatedTokenAddressWithProgram(wallet, mint, solana.TokenProgramID)
-	t2022, _, _ := solana.FindAssociatedTokenAddressWithProgram(wallet, mint, Token2022ProgramID)
+	classic, _, err := findAssociatedTokenAddressWithProgram(wallet, mint, solana.TokenProgramID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2022, _, err := findAssociatedTokenAddressWithProgram(wallet, mint, Token2022ProgramID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if classic.Equals(t2022) {
 		t.Fatal("SPL 与 Token-2022 ATA 必须区分")
+	}
+	std, _, err := solana.FindAssociatedTokenAddress(wallet, mint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !classic.Equals(std) {
+		t.Fatalf("classic ATA should match solana-go helper: %s vs %s", classic, std)
 	}
 }

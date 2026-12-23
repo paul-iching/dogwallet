@@ -14,6 +14,16 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 )
 
+// ethTxClient is implemented by *ethclient.Client and simulated.Client.
+type ethTxClient interface {
+	TransactionReceipt(ctx context.Context, txHash common.Hash) (*types.Receipt, error)
+	TransactionByHash(ctx context.Context, hash common.Hash) (*types.Transaction, bool, error)
+	ChainID(ctx context.Context) (*big.Int, error)
+	SendTransaction(ctx context.Context, tx *types.Transaction) error
+}
+
+var _ ethTxClient = (*ethclient.Client)(nil)
+
 type BumpResult struct {
 	NewTxHash string
 	Nonce     uint64
@@ -49,7 +59,7 @@ func calcBumpedFees(origTip, origFee *big.Int) (newTip, newFee *big.Int) {
 	return newTip, newFee
 }
 
-func SpeedUpTransaction(ctx context.Context, cli *ethclient.Client, privHex, origTxHashHex string) (*BumpResult, error) {
+func SpeedUpTransaction(ctx context.Context, cli ethTxClient, privHex, origTxHashHex string) (*BumpResult, error) {
 	origHash := common.HexToHash(origTxHashHex)
 	if _, err := cli.TransactionReceipt(ctx, origHash); err == nil {
 		return nil, errors.New("交易已上链确认，无需加速")
@@ -100,7 +110,7 @@ func SpeedUpTransaction(ctx context.Context, cli *ethclient.Client, privHex, ori
 	return &BumpResult{NewTxHash: signedTx.Hash().Hex(), Nonce: origTx.Nonce(), NewTipCap: newTip, NewFeeCap: newFee}, nil
 }
 
-func CancelTransaction(ctx context.Context, cli *ethclient.Client, privHex, origTxHashHex string) (*BumpResult, error) {
+func CancelTransaction(ctx context.Context, cli ethTxClient, privHex, origTxHashHex string) (*BumpResult, error) {
 	origHash := common.HexToHash(origTxHashHex)
 	if _, err := cli.TransactionReceipt(ctx, origHash); err == nil {
 		return nil, errors.New("交易已上链确认，无法取消")

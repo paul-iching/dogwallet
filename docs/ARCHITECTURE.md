@@ -29,19 +29,20 @@ flowchart TD
 ## 2. 分层与核心模块职责
 
 ### 2.1 入口与配置层 (`cmd/wallet`, `internal/config`)
-- **[cmd/wallet/main.go](file:///Users/yulei.hua/vwork/src/mywallet/cmd/wallet/main.go)**：解析 `-config` 命令行参数，调用 `config.Load()` 装配全局配置，按依赖注入方式初始化 `vault.Manager`、`infra.CacheDB`、`infra.RPCPool`、各链服务、`TxTracker`、`wc.Client` 与 `ui.WalletApp`。
-- **[internal/config/config.go](file:///Users/yulei.hua/vwork/src/mywallet/internal/config/config.go)**：
+- **[cmd/wallet/main.go](../cmd/wallet/main.go)**：解析 `-config` 命令行参数，调用 `config.Load()` 装配全局配置，按依赖注入方式初始化 `vault.Manager`、`infra.CacheDB`、`infra.RPCPool`、各链服务、`TxTracker`、`wc.Client` 与 `ui.WalletApp`。
+- **[internal/config/config.go](../internal/config/config.go)**：
   - 定义 `AppConfig`（`app`、`ui`、`walletconnect`、`networks`、`services`）。
   - 实现多级配置文件查找（`-config` > `DOGWALLET_CONFIG` > `./config.json` > `<dataDir>/config.json`）、局部 JSON 覆盖默认配置、`~` 路径展开、环境变量覆盖（`WC_PROJECT_ID`）与参数归一化（`Normalize()`）。
 
 ### 2.2 表现层 (`internal/ui`)
-- **[internal/ui/app.go](file:///Users/yulei.hua/vwork/src/mywallet/internal/ui/app.go)**：`WalletApp` 作为状态机与渲染调度中心，管理解锁状态、当前账户、资产余额、行情循环（`marketDataLoop`）与空闲自动锁屏守护协程（`autoLockWatcher`）。
-- **[internal/ui/pages/](file:///Users/yulei.hua/vwork/src/mywallet/internal/ui/pages/settings.go)**：拆分欢迎/创建/导入、资产总览、发送/收款、交易历史、地址簿、WalletConnect、偏好设置等页面渲染逻辑。
-- **[internal/ui/theme/theme.go](file:///Users/yulei.hua/vwork/src/mywallet/internal/ui/theme/theme.go)** & **[internal/ui/i18n/i18n.go](file:///Users/yulei.hua/vwork/src/mywallet/internal/ui/i18n/i18n.go)**：线程安全的主题管理器与多语言本地化器。
+- **[internal/ui/app.go](../internal/ui/app.go)**：`WalletApp` 作为状态机与渲染调度中心，管理解锁状态、当前账户、资产余额、行情循环（`marketDataLoop`）与空闲自动锁屏守护协程（`autoLockWatcher`）。
+- **[internal/ui/pages/](../internal/ui/pages/settings.go)**：拆分欢迎/创建/导入、资产总览、发送/收款、交易历史、地址簿、WalletConnect、偏好设置等页面渲染逻辑。
+- **[internal/ui/theme/theme.go](../internal/ui/theme/theme.go)** & **[internal/ui/i18n/i18n.go](../internal/ui/i18n/i18n.go)**：线程安全的主题管理器与多语言本地化器。
 
 ### 2.3 安全与密钥库层 (`internal/vault`)
-- **[internal/vault/store.go](file:///Users/yulei.hua/vwork/src/mywallet/internal/vault/store.go)** & **[internal/vault/store_ext.go](file:///Users/yulei.hua/vwork/src/mywallet/internal/vault/store_ext.go)**：
+- **[internal/vault/store.go](../internal/vault/store.go)** & **[internal/vault/store_ext.go](../internal/vault/store_ext.go)**：
   - 使用 `PBKDF2-HMAC-SHA512`（`100,000` 次迭代）派生密钥，结合 `AES-256-GCM` 与独立随机盐值加密助记词和各链私钥。
+  - Solana 使用 SLIP-0010 Ed25519 路径 `m/44'/501'/0'/0'`（见 `solana_derivation.go`）；已有钱包禁止助记词覆盖写入。
   - 密钥文件（`wallet-store.json`）采用“写入临时文件 + `fsync` + 原子重命名”策略防止断电损坏。
   - 内置密码错误限流器（`.vault-ratelimit.json`），连续失败锁定防止离线/在线暴力尝试。
 
@@ -52,14 +53,14 @@ flowchart TD
 - **地址校验 (`internal/chains/address_validator.go`)**：统一对 ETH、BTC、SOL 地址进行格式校验与标准化。
 
 ### 2.5 基础设施层 (`internal/infra`)
-- **[internal/infra/rpc_pool.go](file:///Users/yulei.hua/vwork/src/mywallet/internal/infra/rpc_pool.go)**：`RPCPool` 维护多链节点健康状态（指数滑动平均延迟 `AvgLatencyMs` 与连续失败熔断器 `FailCount >= 3` 时熔断 `30s`），按健康度和延迟动态排序请求。
-- **[internal/infra/sqlite_cache.go](file:///Users/yulei.hua/vwork/src/mywallet/internal/infra/sqlite_cache.go)**：`CacheDB` 封装 `modernc.org/sqlite`（WAL 模式），存储 EVM 链配置（`evm_chains`）、交易记录、地址簿、WalletConnect 会话及带 TTL 的 `kv_cache`，并后台定期清理过期缓存。
-- **[internal/infra/price_service.go](file:///Users/yulei.hua/vwork/src/mywallet/internal/infra/price_service.go)**：基于可配置 Base URL、超时与缓存 TTL 拉取现货价格与 7 日历史曲线。
-- **[internal/infra/tx_tracker.go](file:///Users/yulei.hua/vwork/src/mywallet/internal/infra/tx_tracker.go)**：后台定时轮询 Pending 交易状态，更新 SQLite 并回调 UI。
-- **[internal/infra/address_book.go](file:///Users/yulei.hua/vwork/src/mywallet/internal/infra/address_book.go)**：提供联系人 CRUD 与发送前收款地址风控检查。
+- **[internal/infra/rpc_pool.go](../internal/infra/rpc_pool.go)**：`RPCPool` 维护多链节点健康状态（指数滑动平均延迟 `AvgLatencyMs` 与连续失败熔断器 `FailCount >= 3` 时熔断 `30s`），按健康度和延迟动态排序请求。
+- **[internal/infra/sqlite_cache.go](../internal/infra/sqlite_cache.go)**：`CacheDB` 封装 `modernc.org/sqlite`（WAL 模式），存储 EVM 链配置（`evm_chains`）、交易记录、地址簿、WalletConnect 会话及带 TTL 的 `kv_cache`，并后台定期清理过期缓存。
+- **[internal/infra/price_service.go](../internal/infra/price_service.go)**：基于可配置 Base URL、超时与缓存 TTL 拉取现货价格与 7 日历史曲线。
+- **[internal/infra/tx_tracker.go](../internal/infra/tx_tracker.go)**：后台定时轮询 Pending 交易状态，更新 SQLite 并回调 UI。
+- **[internal/infra/address_book.go](../internal/infra/address_book.go)**：提供联系人 CRUD 与发送前收款地址风控检查。
 
 ### 2.6 DApp 互联层 (`internal/wc`)
-- **[internal/wc/client.go](file:///Users/yulei.hua/vwork/src/mywallet/internal/wc/client.go)** & **[internal/wc/eip712.go](file:///Users/yulei.hua/vwork/src/mywallet/internal/wc/eip712.go)**：实现 WalletConnect v2 Relay WebSocket 通信（Ed25519 JWT 鉴权、X25519 + HKDF + ChaCha20-Poly1305 加密通道）、会话持久化恢复及 EIP-712 结构化签名。
+- **[internal/wc/client.go](../internal/wc/client.go)** & **[internal/wc/eip712.go](../internal/wc/eip712.go)**：实现 WalletConnect v2 Relay WebSocket 通信（Ed25519 JWT 鉴权、X25519 + HKDF + ChaCha20-Poly1305 加密通道）、会话持久化恢复及 EIP-712 结构化签名。
 
 ---
 

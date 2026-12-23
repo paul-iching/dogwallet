@@ -110,20 +110,24 @@ func main() {
 			}
 		},
 	)
-	if err == nil {
+	if err != nil {
+		log.Printf("WalletConnect 初始化失败（请检查 walletconnect.project_id 或 WC_PROJECT_ID）: %v", err)
+	} else {
 		go func() {
-			if connErr := wcClient.Connect(context.Background()); connErr == nil {
-				if saved, listErr := cacheDB.ListValidWCSessions(); listErr == nil && len(saved) > 0 {
-					metas := make([]wc.SessionMeta, 0, len(saved))
-					for _, s := range saved {
-						metas = append(metas, wc.SessionMeta{
-							Topic: s.Topic, PairingTopic: s.PairingTopic, SymKeyHex: s.SymKeyHex,
-							PeerName: s.PeerName, PeerURL: s.PeerURL, PeerIcon: s.PeerIcon,
-							ApprovedAccts: s.ApprovedAccts, Expiry: s.Expiry,
-						})
-					}
-					_, _ = wcClient.RestoreSessions(metas)
+			if connErr := wcClient.Connect(context.Background()); connErr != nil {
+				log.Printf("WalletConnect Relay 连接失败: %v", connErr)
+				return
+			}
+			if saved, listErr := cacheDB.ListValidWCSessions(); listErr == nil && len(saved) > 0 {
+				metas := make([]wc.SessionMeta, 0, len(saved))
+				for _, s := range saved {
+					metas = append(metas, wc.SessionMeta{
+						Topic: s.Topic, PairingTopic: s.PairingTopic, SymKeyHex: s.SymKeyHex,
+						PeerName: s.PeerName, PeerURL: s.PeerURL, PeerIcon: s.PeerIcon,
+						ApprovedAccts: s.ApprovedAccts, Expiry: s.Expiry,
+					})
 				}
+				_, _ = wcClient.RestoreSessions(metas)
 			}
 		}()
 	}

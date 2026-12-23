@@ -37,6 +37,22 @@ func (p *RPCPool) RegisterEndpoints(chainKey string, urls []string) {
 	p.endpoints[chainKey] = list
 }
 
+// ExecutePrepared runs prepare against failover endpoints until it succeeds once,
+// then reuses that prepared state for action retries. This keeps a signed
+// transaction stable when RPC nodes are switched.
+func (p *RPCPool) ExecutePrepared(chainKey string, prepare func(rpcURL string) error, action func(rpcURL string) error) error {
+	prepared := false
+	return p.Execute(chainKey, func(rpcURL string) error {
+		if !prepared {
+			if err := prepare(rpcURL); err != nil {
+				return err
+			}
+			prepared = true
+		}
+		return action(rpcURL)
+	})
+}
+
 func (p *RPCPool) Execute(chainKey string, fn func(rpcURL string) error) error {
 	p.mu.Lock()
 	rawList := p.endpoints[chainKey]
