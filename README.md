@@ -6,7 +6,7 @@
 
 ## 核心特性
 
-- **非托管密钥库（Vault）**：支持创建新 HD 助记词钱包（BIP-39）、导入助记词/私钥/只读观察账户，采用 `PBKDF2-HMAC-SHA512`（100,000 次迭代）+ `AES-256-GCM` 独立盐值加密存储，并内置防暴力破解限流与空闲自动锁屏。
+- **非托管密钥库（Vault）**：支持创建新 HD 助记词钱包（BIP-39）、导入助记词/私钥/只读观察账户，采用 `PBKDF2-HMAC-SHA512`（100,000 次迭代）+ `AES-256-GCM` 独立盐值加密存储，并内置防暴力破解限流与空闲自动锁屏。Solana 地址按 SLIP-0010 `m/44'/501'/0'/0'` 派生；已有钱包不会被二次导入覆盖。
 - **多链资产与交易**：
   - **EVM / Layer 2**：内置 Ethereum Mainnet、Base Mainnet、Arbitrum One，支持自定义 EVM 链探测、EIP-1559 动态费用、OP Stack L1 Data Fee 估算、ERC-20 转账及同 Nonce 加速/取消（Replace Tx）。
   - **Bitcoin**：支持 Native SegWit（P2WPKH）UTXO 查询、Branch and Bound（BnB）无找零选币与 BIP-125 RBF 费用替换。
@@ -51,14 +51,14 @@
 - Go `1.24.0` 或更高版本
 
 ### 2. 配置 `config.json`
-项目根目录已内置 [config.json](file:///Users/yulei.hua/vwork/src/mywallet/config.json)，可根据需要调整 RPC 节点、WalletConnect `project_id` 或窗口尺寸。配置加载优先级如下：
+项目根目录已内置 [config.json](config.json)，可根据需要调整 RPC 节点、WalletConnect `project_id` 或窗口尺寸。配置加载优先级如下：
 1. 启动参数 `-config /path/to/config.json`
 2. 环境变量 `DOGWALLET_CONFIG`
 3. 当前工作目录下的 `./config.json`
 4. 数据目录下的 `~/.dogwallet-native/config.json`
 5. 若以上均不存在，则使用内置默认配置
 
-> 注：环境变量 `WC_PROJECT_ID` 可随时覆盖 `config.json` 中的 `walletconnect.project_id`。
+> 注：环境变量 `WC_PROJECT_ID` 可随时覆盖 `config.json` 中的 `walletconnect.project_id`。`make dev` 目前仍依赖不存在的 `lobe-mygo v0.1.0` / `components` 包，完整 GUI 需合并本地 RC6 适配层。密钥、多链与配置相关包可独立测试：`go test ./internal/vault ./internal/config ./internal/chains/... ./internal/infra ./internal/wc`。
 
 ### 3. 本地运行与测试
 ```bash
@@ -76,9 +76,9 @@ make dev
 
 ## 相关文档
 
-- **需求文档**：[docs/REQUIREMENTS.md](file:///Users/yulei.hua/vwork/src/mywallet/docs/REQUIREMENTS.md)
-- **技术架构文档**：[docs/ARCHITECTURE.md](file:///Users/yulei.hua/vwork/src/mywallet/docs/ARCHITECTURE.md)
-- **部署文档**：[docs/DEPLOYMENT.md](file:///Users/yulei.hua/vwork/src/mywallet/docs/DEPLOYMENT.md)
-- **多链协议说明**：[docs/PROTOCOLS.md](file:///Users/yulei.hua/vwork/src/mywallet/docs/PROTOCOLS.md)
-- **安全与密码学规范**：[docs/SECURITY.md](file:///Users/yulei.hua/vwork/src/mywallet/docs/SECURITY.md)
-- **用户使用手册**：[docs/USER_GUIDE.md](file:///Users/yulei.hua/vwork/src/mywallet/docs/USER_GUIDE.md)
+- **需求文档**：[docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)
+- **技术架构文档**：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- **部署文档**：[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+- **多链协议说明**：[docs/PROTOCOLS.md](docs/PROTOCOLS.md)
+- **安全与密码学规范**：[docs/SECURITY.md](docs/SECURITY.md)
+- **用户使用手册**：[docs/USER_GUIDE.md](docs/USER_GUIDE.md)

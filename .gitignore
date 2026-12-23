@@ -29,6 +29,14 @@ go.work.sum
 # env file
 .env
 
+# Release artifacts and local wallet data
+dist/
+*.db
+*.db-wal
+*.db-shm
+wallet-store.json
+.vault-ratelimit.json
+
 # Editor/IDE
 # .idea/
 # .vscode/

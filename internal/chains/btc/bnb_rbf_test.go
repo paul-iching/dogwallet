@@ -9,6 +9,24 @@ import (
 	"github.com/btcsuite/btcd/chaincfg"
 )
 
+func TestSelectCoinsBnBCapsSearch(t *testing.T) {
+	utxos := make([]UTXO, 24)
+	for i := range utxos {
+		utxos[i] = UTXO{
+			TxID:      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			Vout:      uint32(i),
+			ValueSats: 10_000 + int64(i)*100,
+		}
+	}
+	res, err := SelectCoinsBnB(utxos, 50_000, 1)
+	if err != nil {
+		t.Fatalf("capped BnB should fall back instead of hanging: %v", err)
+	}
+	if res == nil || res.TotalInput < 50_000 {
+		t.Fatalf("expected a fallback selection, got %+v", res)
+	}
+}
+
 func TestSelectCoinsBnB_ExactAndChange(t *testing.T) {
 	utxos := []UTXO{
 		{TxID: "1111111111111111111111111111111111111111111111111111111111111111", Vout: 0, ValueSats: 50_000},

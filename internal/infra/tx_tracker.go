@@ -11,7 +11,11 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/gagliardetto/solana-go"
+	solanarpc "github.com/gagliardetto/solana-go/rpc"
 )
+
+const solSignatureExpirySeconds int64 = 90
 
 type TrackedTxStatus string
 
@@ -118,6 +122,8 @@ func (t *TxTracker) pollAll() {
 			nextStatus, msg, changed = t.checkEVMTx(ctx, tx)
 		case "BTC":
 			nextStatus, msg, changed = t.checkBTCTx(ctx, tx)
+		case "SOL":
+			nextStatus, msg, changed = t.checkSOLTx(ctx, tx)
 		}
 		cancel()
 
@@ -173,6 +179,52 @@ func (t *TxTracker) checkEVMTx(ctx context.Context, tx TrackedTx) (TrackedTxStat
 		return nil
 	})
 	return finalStatus, toastMsg, isFinal
+}
+
+func interpretSOLSignatureStatus(st *solanarpc.SignatureStatusesResult, createdAt, now int64) (TrackedTxStatus, string, bool) {
+	if st == nil {
+		if now-createdAt > solSignatureExpirySeconds {
+			return StatusFailed, "SOL 交易已过期或未上链", true
+		}
+		return "", "", false
+	}
+	if st.Err != nil {
+		return StatusFailed, "SOL 交易执行失败", true
+	}
+	switch st.ConfirmationStatus {
+	case solanarpc.ConfirmationStatusFinalized, solanarpc.ConfirmationStatusConfirmed:
+		return StatusConfirmed, fmt.Sprintf("SOL 交易已确认 (slot #%d)", st.Slot), true
+	default:
+		return "", "", false
+	}
+}
+
+func (t *TxTracker) checkSOLTx(ctx context.Context, tx TrackedTx) (TrackedTxStatus, string, bool) {
+	sig, err := solana.SignatureFromBase58(tx.Hash)
+	if err != nil {
+		return StatusFailed, "无效的 Solana 交易签名", true
+	}
+
+	var (
+		st      *solanarpc.SignatureStatusesResult
+		queried bool
+	)
+	_ = t.rpcPool.Execute("sol_mainnet", func(rpcURL string) error {
+		client := solanarpc.New(rpcURL)
+		out, err := client.GetSignatureStatuses(ctx, true, sig)
+		if err != nil {
+			return err
+		}
+		queried = true
+		if out != nil && len(out.Value) > 0 {
+			st = out.Value[0]
+		}
+		return nil
+	})
+	if !queried {
+		return "", "", false
+	}
+	return interpretSOLSignatureStatus(st, tx.CreatedAt, time.Now().Unix())
 }
 
 func (t *TxTracker) checkBTCTx(ctx context.Context, tx TrackedTx) (TrackedTxStatus, string, bool) {

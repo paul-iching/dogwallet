@@ -108,47 +108,70 @@ func (s *Service) SignAndSendETH(
 	}
 	fromAddr := crypto.PubkeyToAddress(ecdsaKey.PublicKey)
 	toAddr := common.HexToAddress(toHex)
+	if amountWei == nil {
+		amountWei = big.NewInt(0)
+	}
+	if amountWei.Sign() < 0 {
+		return "", errors.New("转账数量不能为负")
+	}
+	if amountWei.Sign() == 0 && len(data) == 0 {
+		return "", errors.New("转账数量必须大于 0")
+	}
 
-	var txHash string
-	err = s.pool.Execute(fmt.Sprintf("evm_%d", chainID), func(rpcURL string) error {
-		cli, err := ethclient.DialContext(ctx, rpcURL)
-		if err != nil {
-			return err
-		}
-		defer cli.Close()
-
-		nonce, err := cli.PendingNonceAt(ctx, fromAddr)
-		if err != nil {
-			return err
-		}
-		gasLimit := uint64(21000)
-		if len(data) > 0 {
-			est, estErr := cli.EstimateGas(ctx, ethereum.CallMsg{From: fromAddr, To: &toAddr, Value: amountWei, Data: data})
-			if estErr != nil {
-				return estErr
+	var (
+		signedTx *types.Transaction
+		txHash   string
+	)
+	err = s.pool.ExecutePrepared(fmt.Sprintf("evm_%d", chainID),
+		func(rpcURL string) error {
+			cli, err := ethclient.DialContext(ctx, rpcURL)
+			if err != nil {
+				return err
 			}
-			gasLimit = est * 115 / 100
-		}
+			defer cli.Close()
 
-		tx := types.NewTx(&types.DynamicFeeTx{
-			ChainID:   new(big.Int).SetUint64(chainID),
-			Nonce:     nonce,
-			GasTipCap: tipCap,
-			GasFeeCap: feeCap,
-			Gas:       gasLimit,
-			To:        &toAddr,
-			Value:     amountWei,
-			Data:      data,
-		})
-		signedTx, err := types.SignTx(tx, types.LatestSignerForChainID(new(big.Int).SetUint64(chainID)), ecdsaKey)
-		if err != nil {
-			return err
-		}
-		if err := cli.SendTransaction(ctx, signedTx); err != nil {
-			return err
-		}
-		txHash = signedTx.Hash().Hex()
-		return nil
-	})
+			nonce, err := cli.PendingNonceAt(ctx, fromAddr)
+			if err != nil {
+				return err
+			}
+			gasLimit := uint64(21000)
+			if len(data) > 0 {
+				est, estErr := cli.EstimateGas(ctx, ethereum.CallMsg{From: fromAddr, To: &toAddr, Value: amountWei, Data: data})
+				if estErr != nil {
+					return estErr
+				}
+				gasLimit = est * 115 / 100
+			}
+
+			tx := types.NewTx(&types.DynamicFeeTx{
+				ChainID:   new(big.Int).SetUint64(chainID),
+				Nonce:     nonce,
+				GasTipCap: tipCap,
+				GasFeeCap: feeCap,
+				Gas:       gasLimit,
+				To:        &toAddr,
+				Value:     amountWei,
+				Data:      data,
+			})
+			signed, err := types.SignTx(tx, types.LatestSignerForChainID(new(big.Int).SetUint64(chainID)), ecdsaKey)
+			if err != nil {
+				return err
+			}
+			signedTx = signed
+			return nil
+		},
+		func(rpcURL string) error {
+			cli, err := ethclient.DialContext(ctx, rpcURL)
+			if err != nil {
+				return err
+			}
+			defer cli.Close()
+			if err := cli.SendTransaction(ctx, signedTx); err != nil {
+				return err
+			}
+			txHash = signedTx.Hash().Hex()
+			return nil
+		},
+	)
 	return txHash, err
 }

@@ -20,12 +20,13 @@ import (
 	"github.com/btcsuite/btcd/btcutil/hdkeychain"
 	"github.com/btcsuite/btcd/chaincfg"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
-	"github.com/gagliardetto/solana-go"
 	"github.com/google/uuid"
 	"github.com/tyler-smith/go-bip39"
 	"golang.org/x/crypto/pbkdf2"
 	"dogwallet/internal/model"
 )
+
+var ErrWalletExists = errors.New("本地已存在钱包，拒绝覆盖导入。请先解锁后添加账户")
 
 const pbkdf2Iterations = 100_000
 
@@ -53,13 +54,18 @@ func NewManager(dataDir string) (*Manager, error) {
 	if rawLimit, err := os.ReadFile(m.limitPath); err == nil {
 		_ = json.Unmarshal(rawLimit, &m.limit)
 	}
-	if rawStore, err := os.ReadFile(m.storePath); err == nil {
-		var sf model.WalletStoreFile
-		if err := json.Unmarshal(rawStore, &sf); err != nil {
-			return nil, fmt.Errorf("解析密钥库文件失败: %w", err)
+	rawStore, err := os.ReadFile(m.storePath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return m, nil
 		}
-		m.data = &sf
+		return nil, fmt.Errorf("读取密钥库文件失败: %w", err)
 	}
+	var sf model.WalletStoreFile
+	if err := json.Unmarshal(rawStore, &sf); err != nil {
+		return nil, fmt.Errorf("解析密钥库文件失败: %w", err)
+	}
+	m.data = &sf
 	return m, nil
 }
 
@@ -206,6 +212,13 @@ func (m *Manager) CreateFromMnemonic(mnemonic string, password string) (model.Ac
 		return model.AccountMeta{}, errors.New("解锁密码长度不能少于 8 位")
 	}
 
+	m.mu.Lock()
+	exists := m.data != nil && len(m.data.Accounts) > 0
+	m.mu.Unlock()
+	if exists {
+		return model.AccountMeta{}, ErrWalletExists
+	}
+
 	seed := bip39.NewSeed(mnemonic, "")
 	defer clear(seed)
 
@@ -229,6 +242,9 @@ func (m *Manager) CreateFromMnemonic(mnemonic string, password string) (model.Ac
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.data != nil && len(m.data.Accounts) > 0 {
+		return model.AccountMeta{}, ErrWalletExists
+	}
 
 	verifyBlob, err := EncryptData([]byte("OK"), password)
 	if err != nil {
@@ -407,10 +423,3 @@ func deriveBTCFromSeed(seed []byte) (string, string, error) {
 	return addr.EncodeAddress(), wif.String(), nil
 }
 
-func deriveSOLFromSeed(seed []byte) (string, string, error) {
-	// SLIP-0010 Ed25519 简化主密钥派生 m/44'/501'/0'/0'
-	wallet, err := solana.WalletFromMnemonicAndDerivationPath("", "")
-	_ = wallet
-	priv := solana.NewWallet().PrivateKey
-	return priv.PublicKey().String(), priv.String(), nil
-}
