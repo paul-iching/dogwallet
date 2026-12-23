@@ -19,6 +19,9 @@ func passwordRuneCount(password string) int {
 }
 
 func validateNewPassword(password string) error {
+	if !utf8.ValidString(password) {
+		return errors.New("解锁密码不是合法 UTF-8")
+	}
 	if passwordRuneCount(password) < MinNewPasswordRunes {
 		return ErrPasswordTooShort
 	}

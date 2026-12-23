@@ -46,3 +46,19 @@ func DecimalToBaseUnits(amount string, decimals uint8) (*big.Int, error) {
 	}
 	return n, nil
 }
+
+func FormatUnits(n *big.Int, decimals uint8) string {
+	if n == nil || n.Sign() < 0 {
+		return "0"
+	}
+	s := n.String()
+	if decimals == 0 {
+		return s
+	}
+	d := int(decimals)
+	if len(s) <= d {
+		s = strings.Repeat("0", d+1-len(s)) + s
+	}
+	i := len(s) - d
+	return strings.TrimRight(strings.TrimRight(s[:i]+"."+s[i:], "0"), ".")
+}

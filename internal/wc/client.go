@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -82,12 +83,16 @@ func NewClient(projectID string, onProposal func(ProposalEvent), onSignRequest f
 
 // NewClientWithRelay creates a WalletConnect client with a custom relay WebSocket URL.
 func NewClientWithRelay(projectID, relayURL string, onProposal func(ProposalEvent), onSignRequest func(SignRequestEvent)) (*Client, error) {
-	if strings.TrimSpace(projectID) == "" {
-		return nil, errors.New("WalletConnect ProjectID 不能为空")
+	if strings.TrimSpace(projectID) == "" || strings.TrimSpace(projectID) == "dogwallet-default-project-id" {
+		return nil, errors.New("请配置有效的 WalletConnect ProjectID")
 	}
 	relay := strings.TrimRight(strings.TrimSpace(relayURL), "/")
 	if relay == "" {
 		relay = defaultRelayURL
+	}
+	u, err := url.Parse(relay)
+	if err != nil || u.Scheme != "wss" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, errors.New("WalletConnect 中继必须使用无凭据的 WSS 地址")
 	}
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -255,23 +260,15 @@ func (c *Client) ListActiveSessions() []SessionMeta {
 	var out []SessionMeta
 	for _, s := range c.sessions {
 		if s.Expiry > now {
-			out = append(out, *s)
+			meta := *s
+			meta.SymKeyHex = ""
+			out = append(out, meta)
 		}
 	}
 	return out
 }
 
 func (c *Client) HandlePersonalSign(req SignRequestEvent, privHex string) (string, error) {
-	var params []string
-	if err := json.Unmarshal(req.RawParams, &params); err != nil || len(params) < 1 {
-		return "", errors.New("personal_sign 参数无效")
-	}
-	var msgBytes []byte
-	if strings.HasPrefix(params[0], "0x") {
-		msgBytes, _ = hex.DecodeString(params[0][2:])
-	} else {
-		msgBytes = []byte(params[0])
-	}
 	privBytes, err := hex.DecodeString(strings.TrimPrefix(privHex, "0x"))
 	if err != nil {
 		return "", err
@@ -280,6 +277,19 @@ func (c *Client) HandlePersonalSign(req SignRequestEvent, privHex string) (strin
 	ecdsaKey, err := crypto.ToECDSA(privBytes)
 	if err != nil {
 		return "", err
+	}
+	owner := crypto.PubkeyToAddress(ecdsaKey.PublicKey).Hex()
+	if req.PeerURL != "" {
+		if err := ReviewSignRequest(req, owner, time.Now()); err != nil {
+			return "", err
+		}
+	}
+	msgBytes, err := personalMessage(req.RawParams, owner)
+	if err != nil {
+		return "", err
+	}
+	if !utf8.Valid(msgBytes) {
+		return "", errors.New("无法安全显示签名内容")
 	}
 	digest := crypto.Keccak256Hash([]byte(fmt.Sprintf("\x19Ethereum Signed Message:\n%d", len(msgBytes))), msgBytes)
 	sig, err := crypto.Sign(digest.Bytes(), ecdsaKey)
