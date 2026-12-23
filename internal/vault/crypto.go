@@ -75,6 +75,9 @@ func DecryptData(blob model.EncryptedBlob, password string) ([]byte, error) {
 }
 
 func decryptData(blob model.EncryptedBlob, password string) ([]byte, error) {
+	if len(blob.SaltHex) != 32 || len(blob.NonceHex) != 24 || len(blob.CiphertextHex) < 32 || len(blob.CiphertextHex) > 8192 {
+		return nil, errors.New("密钥库参数或密文长度无效")
+	}
 	salt, err := hex.DecodeString(blob.SaltHex)
 	if err != nil {
 		return nil, err

@@ -636,8 +636,14 @@ func (a *WalletApp) executeSendAsync(acc model.AccountMeta) {
 			return
 		}
 
+		fromAddr := acc.Addresses.ETH
+		if chain == "BTC" {
+			fromAddr = acc.ActiveBTCAddress()
+		} else if chain == "SOL" {
+			fromAddr = acc.Addresses.SOL
+		}
 		var txHash string
-		err := a.vaultMgr.WithDecryptedSecret(acc.ID, chain, pwd, func(secret []byte) error {
+		err := a.vaultMgr.WithAddressSecret(acc.ID, chain, pwd, fromAddr, func(secret []byte) error {
 			switch chain {
 			case "ETH":
 				dec := uint8(18)

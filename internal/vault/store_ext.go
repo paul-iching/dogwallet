@@ -25,33 +25,32 @@ func (m *Manager) ExportMnemonicForAccount(accountID, password string) (string, 
 	if err := m.checkAndVerifyPasswordLocked(password); err != nil {
 		return "", err
 	}
+	acc, ok := model.AccountMeta{}, false
 	if accountID != "" {
-		acc, ok := m.accountByIDLocked(accountID)
-		if !ok {
-			return "", errors.New("账户不存在")
-		}
-		if acc.Type != model.AccountMnemonic {
-			return "", errors.New("当前账户为私钥或观察模式，无助记词可导出")
-		}
-		if m.data.Version >= 3 && m.data.Mnemonics != nil {
-			if blob, ok := m.data.Mnemonics[accountID]; ok {
-				plain, err := DecryptData(blob, password)
-				if err != nil {
-					return "", err
-				}
-				defer clear(plain)
-				return string(plain), nil
+		acc, ok = m.accountByIDLocked(accountID)
+	} else if m.data.Version < 3 {
+		for _, a := range m.data.Accounts {
+			if a.Type == model.AccountMnemonic {
+				acc, ok = a, true
+				break
 			}
 		}
 	}
-	if m.data.Mnemonic == nil {
-		return "", errors.New("当前钱包为私钥或观察模式，无助记词可导出")
+	if !ok {
+		return "", errors.New("该账户没有可导出的助记词")
 	}
-	plain, err := DecryptData(*m.data.Mnemonic, password)
+	blob, ok := m.mnemonicBlobLocked(acc)
+	if !ok {
+		return "", errors.New("该账户没有可导出的助记词")
+	}
+	plain, err := DecryptData(blob, password)
 	if err != nil {
 		return "", err
 	}
 	defer clear(plain)
+	if !matchesPhrase(acc, plain) {
+		return "", errIntegrity
+	}
 	return string(plain), nil
 }
 

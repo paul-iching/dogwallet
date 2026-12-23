@@ -13,7 +13,6 @@ import (
 
 const slip10HardenedOffset uint32 = 0x80000000
 
-// Phantom / Solflare 默认路径：m/44'/501'/0'/0'
 var solanaDefaultPath = []uint32{
 	slip10HardenedOffset + 44,
 	slip10HardenedOffset + 501,
@@ -37,20 +36,26 @@ func slip10CKDEd25519(parentKey, parentChain []byte, index uint32) (key, chainCo
 	binary.BigEndian.PutUint32(data[33:], index)
 	mac := hmac.New(sha512.New, parentChain)
 	mac.Write(data)
+	clear(data)
 	i := mac.Sum(nil)
 	return i[:32], i[32:], nil
 }
 
 func deriveEd25519Key(seed []byte, path []uint32) ([]byte, error) {
 	key, chain := slip10MasterKeyEd25519(seed)
-	var err error
 	for _, idx := range path {
-		key, chain, err = slip10CKDEd25519(key, chain, idx)
+		nextKey, nextChain, err := slip10CKDEd25519(key, chain, idx)
+		clear(key)
+		clear(chain)
 		if err != nil {
 			return nil, err
 		}
+		key, chain = nextKey, nextChain
 	}
-	return key, nil
+	clear(chain)
+	out := append([]byte(nil), key...)
+	clear(key)
+	return out, nil
 }
 
 func deriveSOLFromSeed(seed []byte) (string, string, error) {
@@ -58,6 +63,7 @@ func deriveSOLFromSeed(seed []byte) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
+	defer clear(child)
 	if len(child) != ed25519.SeedSize {
 		return "", "", fmt.Errorf("invalid Ed25519 seed length %d", len(child))
 	}

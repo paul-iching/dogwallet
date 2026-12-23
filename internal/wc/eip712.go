@@ -1,12 +1,15 @@
 package wc
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"strings"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -46,6 +49,27 @@ func ParseSignTypedDataV4Params(rawParams json.RawMessage, expectedSignerHex str
 		tdBytes = rawTuple[1]
 	}
 
+	if !json.Valid(tdBytes) {
+		return nil, nil, errors.New("无效的签名数据")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(tdBytes))
+	decoder.UseNumber()
+	for {
+		tok, e := decoder.Token()
+		if e == io.EOF {
+			break
+		}
+		if e != nil {
+			return nil, nil, e
+		}
+		if n, ok := tok.(json.Number); ok {
+			v, err := n.Int64()
+			if err != nil || v > 1<<53-1 || v < -(1<<53-1) {
+				return nil, nil, errors.New("请使用字符串传递高精度整数")
+			}
+		}
+	}
+
 	var td apitypes.TypedData
 	if err := json.Unmarshal(tdBytes, &td); err != nil {
 		return nil, nil, err
@@ -67,8 +91,22 @@ func ParseSignTypedDataV4Params(rawParams json.RawMessage, expectedSignerHex str
 		td.Types["EIP712Domain"] = dt
 	}
 
+	if expectedChainID != 0 {
+		bound := false
+		for _, field := range td.Types["EIP712Domain"] {
+			if field.Name == "chainId" && field.Type == "uint256" {
+				bound = true
+			}
+		}
+		if !bound || td.Domain.ChainId == nil || (*big.Int)(td.Domain.ChainId).Sign() <= 0 {
+			return nil, nil, errors.New("签名域未绑定网络")
+		}
+	}
 	var domainChainID uint64
 	if td.Domain.ChainId != nil {
+		if !(*big.Int)(td.Domain.ChainId).IsUint64() {
+			return nil, nil, errors.New("无效的域网络 ID")
+		}
 		domainChainID = (*big.Int)(td.Domain.ChainId).Uint64()
 		if expectedChainID > 0 && domainChainID != 0 && domainChainID != expectedChainID {
 			return nil, nil, fmt.Errorf("EIP-712 链 ID (%d) 与当前会话网络 (%d) 不一致，已拦截", domainChainID, expectedChainID)
@@ -89,6 +127,10 @@ func ParseSignTypedDataV4Params(rawParams json.RawMessage, expectedSignerHex str
 }
 
 func SignTypedDataV4(typedData *apitypes.TypedData, privHex string) (string, error) {
+	return signTypedData(typedData, privHex, "")
+}
+
+func signTypedData(typedData *apitypes.TypedData, privHex, owner string) (string, error) {
 	digest, _, err := apitypes.TypedDataAndHash(*typedData)
 	if err != nil {
 		return "", err
@@ -102,6 +144,9 @@ func SignTypedDataV4(typedData *apitypes.TypedData, privHex string) (string, err
 	if err != nil {
 		return "", err
 	}
+	if owner != "" && !strings.EqualFold(crypto.PubkeyToAddress(ecdsaKey.PublicKey).Hex(), owner) {
+		return "", errors.New("签名私钥与授权账户不匹配")
+	}
 	sig, err := crypto.Sign(digest, ecdsaKey)
 	if err != nil {
 		return "", err
@@ -113,11 +158,14 @@ func SignTypedDataV4(typedData *apitypes.TypedData, privHex string) (string, err
 }
 
 func (c *Client) HandleSignTypedDataV4(req SignRequestEvent, expectedSignerHex, privHex string) (string, error) {
+	if err := ReviewSignRequest(req, expectedSignerHex, time.Now()); err != nil || req.Method != "eth_signTypedData_v4" {
+		return "", errors.New("无法验证结构化签名请求")
+	}
 	td, _, err := ParseSignTypedDataV4Params(req.RawParams, expectedSignerHex, req.ChainID)
 	if err != nil {
 		return "", err
 	}
-	sigHex, err := SignTypedDataV4(td, privHex)
+	sigHex, err := signTypedData(td, privHex, expectedSignerHex)
 	if err != nil {
 		return "", err
 	}

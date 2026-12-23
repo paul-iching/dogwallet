@@ -69,9 +69,14 @@ func (m *Manager) sealIntegrityLocked(password string) error {
 	return nil
 }
 
+var errIntegrity = errors.New("密钥库完整性校验失败，已阻止操作。请核对离线备份")
+
 func (m *Manager) verifyIntegrityLocked(password string) error {
-	if m.data == nil || m.data.Version < 2 {
+	if m.data == nil {
 		return nil
+	}
+	if m.data.Version < 2 {
+		return validateLegacy(m.data, password)
 	}
 	if m.data.Integrity == nil {
 		return errors.New("密钥库缺少完整性校验")

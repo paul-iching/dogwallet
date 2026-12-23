@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -53,21 +54,18 @@ func NewManager(dataDir string) (*Manager, error) {
 	if err := rejectSymlink(m.storePath); err != nil {
 		return nil, err
 	}
-	if rawLimit, err := os.ReadFile(m.limitPath); err == nil {
+	if rawLimit, err := readStore(m.limitPath); err == nil {
 		_ = json.Unmarshal(rawLimit, &m.limit)
 	}
-	digest, err := fileSHA256(m.storePath)
-	if err != nil {
-		return nil, fmt.Errorf("读取密钥库文件失败: %w", err)
-	}
-	m.fileDigest = digest
-	rawStore, err := os.ReadFile(m.storePath)
+	rawStore, err := readStore(m.storePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return m, nil
 		}
 		return nil, fmt.Errorf("读取密钥库文件失败: %w", err)
 	}
+	sum := sha256.Sum256(rawStore)
+	m.fileDigest = hex.EncodeToString(sum[:])
 	var sf model.WalletStoreFile
 	if err := json.Unmarshal(rawStore, &sf); err != nil {
 		return nil, fmt.Errorf("解析密钥库文件失败: %w", err)
@@ -169,7 +167,7 @@ func (m *Manager) checkAndVerifyPasswordLocked(password string) error {
 
 func (m *Manager) saveRateLimitLocked() {
 	if raw, err := json.Marshal(m.limit); err == nil {
-		_ = os.WriteFile(m.limitPath, raw, 0o600)
+		_ = writePrivate(m.limitPath, raw)
 	}
 }
 
@@ -370,23 +368,7 @@ func (m *Manager) saveAtomicLocked() error {
 	if err != nil {
 		return err
 	}
-	tmpPath := m.storePath + ".tmp"
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(raw); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, m.storePath); err != nil {
+	if err := writePrivate(m.storePath, raw); err != nil {
 		return err
 	}
 	digest, err := fileSHA256(m.storePath)
@@ -402,6 +384,7 @@ func deriveETHFromSeed(seed []byte) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
+	defer master.Zero()
 	path := []uint32{hdkeychain.HardenedKeyStart + 44, hdkeychain.HardenedKeyStart + 60, hdkeychain.HardenedKeyStart + 0, 0, 0}
 	key := master
 	for _, idx := range path {
@@ -416,6 +399,7 @@ func deriveETHFromSeed(seed []byte) (string, string, error) {
 	}
 	privBytes := ecPriv.Serialize()
 	defer clear(privBytes)
+	ecPriv.Zero()
 
 	ecdsaKey, err := ethcrypto.ToECDSA(privBytes)
 	if err != nil {

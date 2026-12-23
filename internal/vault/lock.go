@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/gofrs/flock"
 )
+
+const maxStoreSize = 16 << 20
 
 func rejectSymlink(path string) error {
 	info, err := os.Lstat(path)
@@ -25,20 +28,84 @@ func rejectSymlink(path string) error {
 	return nil
 }
 
-func fileSHA256(path string) (string, error) {
+func readStore(path string) ([]byte, error) {
+	if err := rejectSymlink(path); err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxStoreSize {
+		return nil, errors.New("密钥库文件无效或过大")
+	}
 	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	actual, err := f.Stat()
+	if err != nil || !os.SameFile(info, actual) {
+		return nil, errors.New("密钥库文件在读取时已被替换")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxStoreSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxStoreSize {
+		return nil, errors.New("密钥库文件无效或过大")
+	}
+	return raw, nil
+}
+
+func fileSHA256(path string) (string, error) {
+	raw, err := readStore(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", nil
 		}
 		return "", err
 	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func writePrivate(path string, raw []byte) error {
+	if err := rejectSymlink(path); err != nil {
+		return err
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	if len(raw) > maxStoreSize {
+		return errors.New("密钥库文件无效或过大")
+	}
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".wallet-write-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err = f.Write(raw); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err = os.Rename(tmp, path); err != nil {
+		return err
+	}
+	if d, e := os.Open(dir); e == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
 }
 
 func (m *Manager) lockStore() error {
