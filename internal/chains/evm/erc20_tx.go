@@ -47,10 +47,10 @@ type ERC20TxReceiptResult struct {
 }
 
 func EncodeERC20Transfer(toHex string, amountRaw *big.Int) ([]byte, error) {
-	if !common.IsHexAddress(toHex) {
+	if !common.IsHexAddress(toHex) || common.HexToAddress(toHex) == (common.Address{}) {
 		return nil, errors.New("无效的收款地址格式")
 	}
-	if amountRaw == nil || amountRaw.Sign() <= 0 {
+	if amountRaw == nil || amountRaw.Sign() <= 0 || amountRaw.BitLen() > 256 {
 		return nil, errors.New("转账数量必须大于 0")
 	}
 	return parsedERC20WriteABI.Pack("transfer", common.HexToAddress(toHex), amountRaw)
@@ -68,6 +68,9 @@ func PreviewERC20Transfer(
 		return nil, err
 	}
 	fromAddr := common.HexToAddress(fromHex)
+	if !common.IsHexAddress(tokenContractHex) || common.HexToAddress(tokenContractHex) == (common.Address{}) {
+		return nil, errors.New("无效的代币合约地址")
+	}
 	contractAddr := common.HexToAddress(tokenContractHex)
 	msg := ethereum.CallMsg{From: fromAddr, To: &contractAddr, Value: big.NewInt(0), Data: callData}
 
@@ -121,6 +124,9 @@ func (s *Service) SendERC20Transfer(
 		return nil, err
 	}
 	fromAddr := crypto.PubkeyToAddress(ecdsaKey.PublicKey)
+	if !common.IsHexAddress(tokenContractHex) || common.HexToAddress(tokenContractHex) == (common.Address{}) {
+		return nil, errors.New("无效的代币合约地址")
+	}
 	contractAddr := common.HexToAddress(tokenContractHex)
 
 	var res *ERC20TxReceiptResult
@@ -130,6 +136,13 @@ func (s *Service) SendERC20Transfer(
 			return err
 		}
 		defer cli.Close()
+		actualID, err := cli.ChainID(ctx)
+		if err != nil {
+			return err
+		}
+		if actualID == nil || actualID.Cmp(new(big.Int).SetUint64(chainID)) != 0 {
+			return errors.New("RPC ChainID 不匹配")
+		}
 		nonce, err := cli.PendingNonceAt(ctx, fromAddr)
 		if err != nil {
 			return err

@@ -67,6 +67,9 @@ func validateETHAddress(addr string) (*AddressValidationResult, error) {
 	if len(addr) != 42 || !common.IsHexAddress(addr) {
 		return nil, errors.New("ETH 地址长度或十六进制字符无效")
 	}
+	if common.HexToAddress(addr) == (common.Address{}) {
+		return nil, errors.New("禁止向零地址转账")
+	}
 	hexPart := addr[2:]
 	isAllLower := hexPart == strings.ToLower(hexPart)
 	isAllUpper := hexPart == strings.ToUpper(hexPart)
@@ -86,6 +89,9 @@ func validateBTCAddress(addr string, params *chaincfg.Params) (*AddressValidatio
 	decoded, err := btcutil.DecodeAddress(addr, params)
 	if err != nil {
 		return nil, fmt.Errorf("Bitcoin 地址校验失败: %w", err)
+	}
+	if _, raw := decoded.(*btcutil.AddressPubKey); raw {
+		return nil, errors.New("请填写 Bitcoin 地址，不能使用原始公钥")
 	}
 	if !decoded.IsForNet(params) {
 		return nil, fmt.Errorf("该地址不属于当前 Bitcoin 网络 (%s)", params.Name)

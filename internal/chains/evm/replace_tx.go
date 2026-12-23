@@ -8,6 +8,8 @@ import (
 	"math/big"
 	"strings"
 
+	"crypto/ecdsa"
+
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -59,31 +61,49 @@ func calcBumpedFees(origTip, origFee *big.Int) (newTip, newFee *big.Int) {
 	return newTip, newFee
 }
 
-func SpeedUpTransaction(ctx context.Context, cli ethTxClient, privHex, origTxHashHex string) (*BumpResult, error) {
+func loadPendingReplacement(ctx context.Context, cli ethTxClient, privHex, origTxHashHex, confirmedMsg string) (*types.Transaction, *ecdsa.PrivateKey, *big.Int, error) {
 	origHash := common.HexToHash(origTxHashHex)
-	if _, err := cli.TransactionReceipt(ctx, origHash); err == nil {
-		return nil, errors.New("交易已上链确认，无需加速")
+	if origHash == (common.Hash{}) {
+		return nil, nil, nil, errors.New("原交易标识无效")
 	}
-
+	if receipt, err := cli.TransactionReceipt(ctx, origHash); err == nil || receipt != nil {
+		return nil, nil, nil, errors.New(confirmedMsg)
+	}
 	origTx, isPending, err := cli.TransactionByHash(ctx, origHash)
 	if err != nil {
-		return nil, fmt.Errorf("未找到原始交易: %w", err)
+		return nil, nil, nil, fmt.Errorf("未找到原始交易: %w", err)
 	}
-	if !isPending {
-		return nil, errors.New("交易已上链确认，无需加速")
+	if origTx == nil || !isPending {
+		return nil, nil, nil, errors.New(confirmedMsg)
 	}
-
 	privBytes, err := hex.DecodeString(strings.TrimPrefix(privHex, "0x"))
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	defer clear(privBytes)
 	ecdsaKey, err := crypto.ToECDSA(privBytes)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-
 	chainID, err := cli.ChainID(ctx)
+	if err != nil || chainID == nil || chainID.Sign() <= 0 {
+		return nil, nil, nil, errors.New("无法核对原交易的网络 ID")
+	}
+	if origTx.ChainId() == nil || origTx.ChainId().Cmp(chainID) != 0 {
+		return nil, nil, nil, errors.New("待确认的交易哈希或网络不匹配")
+	}
+	sender, err := types.Sender(types.LatestSignerForChainID(chainID), origTx)
+	if err != nil || sender != crypto.PubkeyToAddress(ecdsaKey.PublicKey) {
+		return nil, nil, nil, errors.New("原交易不属于当前账户")
+	}
+	if origTx.Type() != types.DynamicFeeTxType || origTx.To() == nil || origTx.Gas() < 21000 || origTx.Gas() > 100000000 {
+		return nil, nil, nil, errors.New("不支持该交易的替换")
+	}
+	return origTx, ecdsaKey, chainID, nil
+}
+
+func SpeedUpTransaction(ctx context.Context, cli ethTxClient, privHex, origTxHashHex string) (*BumpResult, error) {
+	origTx, ecdsaKey, chainID, err := loadPendingReplacement(ctx, cli, privHex, origTxHashHex, "交易已上链确认，无需加速")
 	if err != nil {
 		return nil, err
 	}
@@ -111,34 +131,11 @@ func SpeedUpTransaction(ctx context.Context, cli ethTxClient, privHex, origTxHas
 }
 
 func CancelTransaction(ctx context.Context, cli ethTxClient, privHex, origTxHashHex string) (*BumpResult, error) {
-	origHash := common.HexToHash(origTxHashHex)
-	if _, err := cli.TransactionReceipt(ctx, origHash); err == nil {
-		return nil, errors.New("交易已上链确认，无法取消")
-	}
-
-	origTx, isPending, err := cli.TransactionByHash(ctx, origHash)
-	if err != nil {
-		return nil, fmt.Errorf("未找到原始交易: %w", err)
-	}
-	if !isPending {
-		return nil, errors.New("交易已上链确认，无法取消")
-	}
-
-	privBytes, err := hex.DecodeString(strings.TrimPrefix(privHex, "0x"))
-	if err != nil {
-		return nil, err
-	}
-	defer clear(privBytes)
-	ecdsaKey, err := crypto.ToECDSA(privBytes)
+	origTx, ecdsaKey, chainID, err := loadPendingReplacement(ctx, cli, privHex, origTxHashHex, "交易已上链确认，无法取消")
 	if err != nil {
 		return nil, err
 	}
 	selfAddr := crypto.PubkeyToAddress(ecdsaKey.PublicKey)
-
-	chainID, err := cli.ChainID(ctx)
-	if err != nil {
-		return nil, err
-	}
 	newTip, newFee := calcBumpedFees(origTx.GasTipCap(), origTx.GasFeeCap())
 
 	cancelTx := types.NewTx(&types.DynamicFeeTx{
