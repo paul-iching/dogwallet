@@ -37,6 +37,7 @@ type HistoryTxItem struct {
 	Chain         string
 	ChainID       uint64
 	Direction     string
+	FromAddress   string
 	ToAddress     string
 	AmountDisplay string
 	FeeDisplay    string
@@ -46,6 +47,24 @@ type HistoryTxItem struct {
 	RawTxHex      string
 	PrevInputs    []btc.PrevUTXO
 	CanRBF        bool
+}
+
+func (tx HistoryTxItem) CanReplace() bool {
+	return tx.Status == TxStatusPending && tx.Direction == "out" && tx.Chain == "ETH"
+}
+
+func (tx HistoryTxItem) DisplayAmount(hidden bool) string {
+	if hidden {
+		return "****"
+	}
+	return tx.AmountDisplay
+}
+
+func (tx HistoryTxItem) DisplayFee(hidden bool) string {
+	if hidden {
+		return "****"
+	}
+	return tx.FeeDisplay
 }
 
 type ReplaceModalState struct {
@@ -87,7 +106,15 @@ func (h *HistoryView) OnTransactionStatusUpdated(ev infra.TxUpdateEvent) {
 	h.Toast = ev.Message
 }
 
-func (h *HistoryView) Render(ctx *ui.Context, activeAcc model.AccountMeta, onNavigate func(string)) {
+func (h *HistoryView) ClearInMemory() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.Txs = nil
+	h.Modal = ReplaceModalState{TargetFeeRate: "25"}
+	h.Toast = ""
+}
+
+func (h *HistoryView) Render(ctx *ui.Context, activeAcc model.AccountMeta, hideBalance bool, onNavigate func(string)) {
 	h.mu.Lock()
 	txsSnapshot := append([]HistoryTxItem(nil), h.Txs...)
 	toastMsg := h.Toast
@@ -107,8 +134,8 @@ func (h *HistoryView) Render(ctx *ui.Context, activeAcc model.AccountMeta, onNav
 			tx := txsSnapshot[i]
 			components.Card(ctx, func() {
 				components.Text(ctx, fmt.Sprintf("[%s] %s (%s)", tx.Chain, tx.Hash, tx.Status))
-				components.Text(ctx, fmt.Sprintf("金额: %s | 手续费: %s", tx.AmountDisplay, tx.FeeDisplay))
-				if tx.Status == TxStatusPending && tx.Direction == "out" {
+				components.Text(ctx, fmt.Sprintf("金额: %s | 手续费: %s", tx.DisplayAmount(hideBalance), tx.DisplayFee(hideBalance)))
+				if tx.CanReplace() && activeAcc.Type != model.AccountWatchOnly {
 					components.Row(ctx, func() {
 						components.Button(ctx, "加速", func() { h.openReplaceModal(ActionSpeedUp, &tx) })
 						components.SecondaryButton(ctx, "取消", func() { h.openReplaceModal(ActionCancel, &tx) })
@@ -119,6 +146,11 @@ func (h *HistoryView) Render(ctx *ui.Context, activeAcc model.AccountMeta, onNav
 		if modalOpen && targetTx != nil {
 			components.Modal(ctx, func() {
 				components.Title(ctx, string(modalAction))
+				components.Text(ctx, fmt.Sprintf("原哈希 %s", targetTx.Hash))
+				components.Text(ctx, fmt.Sprintf("Chain ID %d · Nonce %d", targetTx.ChainID, targetTx.Nonce))
+				components.Text(ctx, "收款 "+targetTx.ToAddress)
+				components.Text(ctx, "金额 "+targetTx.DisplayAmount(hideBalance)+" · 费用 "+targetTx.DisplayFee(hideBalance))
+				components.Text(ctx, "取消请求使用同一 Nonce 替换。原交易仍可能先确认。")
 				components.PasswordInput(ctx, "输入解锁密码", &h.Modal.PasswordInput)
 				if modalErr != "" {
 					components.Alert(ctx, modalErr)

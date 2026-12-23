@@ -44,6 +44,9 @@ func DecimalToBaseUnits(amount string, decimals uint8) (*big.Int, error) {
 	if n.Sign() <= 0 {
 		return nil, errors.New("数量必须大于 0")
 	}
+	if n.BitLen() > 256 {
+		return nil, errors.New("数量溢出")
+	}
 	return n, nil
 }
 

@@ -1,6 +1,9 @@
 package ui
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestDecimalToBaseUnits(t *testing.T) {
 	n, err := DecimalToBaseUnits("12.5", 6)
@@ -18,5 +21,8 @@ func TestDecimalToBaseUnits(t *testing.T) {
 	}
 	if _, err := DecimalToBaseUnits("-1", 18); err == nil {
 		t.Fatal("negative should fail")
+	}
+	if _, err := DecimalToBaseUnits(strings.Repeat("9", 78), 0); err == nil {
+		t.Fatal("bitlen overflow should fail")
 	}
 }
