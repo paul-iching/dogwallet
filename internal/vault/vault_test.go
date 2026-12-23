@@ -27,13 +27,13 @@ func TestVaultLifecycleAndRateLimit(t *testing.T) {
 		t.Fatalf("助记词导出不匹配: err=%v", err)
 	}
 
-	if err := mgr.ChangePassword("StrongPass123!", "NewPass456!"); err != nil {
+	if err := mgr.ChangePassword("StrongPass123!", "NewPass456789"); err != nil {
 		t.Fatalf("修改密码失败: %v", err)
 	}
 	if err := mgr.VerifyPassword("StrongPass123!"); err == nil {
 		t.Fatal("旧密码应当失效")
 	}
-	if _, err := mgr.ExportPrivateKey(acc.ID, "ETH", "NewPass456!"); err != nil {
+	if _, err := mgr.ExportPrivateKey(acc.ID, "ETH", "NewPass456789"); err != nil {
 		t.Fatalf("新密码解密私钥失败: %v", err)
 	}
 

@@ -5,12 +5,13 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"time"
 
-	"github.com/egoist/mygo"
 	"dogwallet/internal/chains/btc"
 	"dogwallet/internal/chains/evm"
 	"dogwallet/internal/chains/sol"
 	"dogwallet/internal/config"
+	"dogwallet/internal/income"
 	"dogwallet/internal/infra"
 	"dogwallet/internal/ui"
 	"dogwallet/internal/ui/i18n"
@@ -18,11 +19,13 @@ import (
 	"dogwallet/internal/ui/theme"
 	"dogwallet/internal/vault"
 	"dogwallet/internal/wc"
+	"github.com/egoist/mygo"
+	mygui "github.com/egoist/mygo/ui"
 )
 
 var (
 	Version   = "v1.0.0"
-	BuildTime = "2026-12-11"
+	BuildTime = "2026-12-21"
 )
 
 func main() {
@@ -65,19 +68,16 @@ func main() {
 		ChartCacheTTL: cfg.Services.ChartCacheTTL(),
 	})
 	historyView := pages.NewHistoryView(vaultMgr, evmSvc, rpcPool)
-
-	mygoApp := mygo.NewApp(mygo.AppOptions{
-		Title:  fmt.Sprintf("%s (%s)", cfg.App.WindowTitle, Version),
-		Width:  cfg.App.WindowWidth,
-		Height: cfg.App.WindowHeight,
-	})
+	btcBase := ""
+	if len(cfg.Networks.BTCMempoolAPIs) > 0 {
+		btcBase = cfg.Networks.BTCMempoolAPIs[0]
+	}
+	incomeScan := income.NewScanner(cacheDB, rpcPool, btcBase)
 
 	var walletApp *ui.WalletApp
+	var win *mygo.Window
 
-	mempoolPrimaryURL := ""
-	if len(cfg.Networks.BTCMempoolAPIs) > 0 {
-		mempoolPrimaryURL = cfg.Networks.BTCMempoolAPIs[0]
-	}
+	mempoolPrimaryURL := btcBase
 	tracker := infra.NewTxTracker(rpcPool, mempoolPrimaryURL, func(ev infra.TxUpdateEvent) {
 		_ = cacheDB.UpdateTransactionStatus(ev.Hash, string(ev.NewStatus))
 		if walletApp != nil {
@@ -116,18 +116,6 @@ func main() {
 		go func() {
 			if connErr := wcClient.Connect(context.Background()); connErr != nil {
 				log.Printf("WalletConnect Relay 连接失败: %v", connErr)
-				return
-			}
-			if saved, listErr := cacheDB.ListValidWCSessions(); listErr == nil && len(saved) > 0 {
-				metas := make([]wc.SessionMeta, 0, len(saved))
-				for _, s := range saved {
-					metas = append(metas, wc.SessionMeta{
-						Topic: s.Topic, PairingTopic: s.PairingTopic, SymKeyHex: s.SymKeyHex,
-						PeerName: s.PeerName, PeerURL: s.PeerURL, PeerIcon: s.PeerIcon,
-						ApprovedAccts: s.ApprovedAccts, Expiry: s.Expiry,
-					})
-				}
-				_, _ = wcClient.RestoreSessions(metas)
 			}
 		}()
 	}
@@ -151,10 +139,41 @@ func main() {
 		History:               historyView,
 		DefaultPrefs:          &defaultPrefs,
 		MarketRefreshInterval: cfg.UI.MarketRefreshInterval(),
-		RenderHook:            mygoApp.RequestRender,
+		IncomeScan:            incomeScan,
+		RenderHook: func() {
+			if win != nil {
+				win.Invalidate()
+			}
+		},
+	})
+	historyView.SetRenderHook(func() {
+		if win != nil {
+			win.Invalidate()
+		}
 	})
 
-	if err := mygoApp.Run(walletApp.Render); err != nil {
-		log.Fatalf("MyGo 运行异常退出: %v", err)
-	}
+	go func() {
+		ticker := time.NewTicker(2 * time.Minute)
+		for range ticker.C {
+			accs := vaultMgr.GetAccounts()
+			if len(accs) == 0 {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+			_ = incomeScan.SyncAccount(ctx, accs[0], accs[0].ActiveBTCAddress())
+			cancel()
+		}
+	}()
+
+	mygo.App.WhenReady(func() {
+		win = mygo.NewWindow(mygo.WindowOptions{
+			Title:  fmt.Sprintf("%s (%s)", cfg.App.WindowTitle, Version),
+			Width:  cfg.App.WindowWidth,
+			Height: cfg.App.WindowHeight,
+			Content: mygui.View(func(c *mygui.Context) {
+				walletApp.Render(c)
+			}),
+		})
+	})
+	mygo.App.Run()
 }

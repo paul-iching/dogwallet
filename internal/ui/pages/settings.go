@@ -2,14 +2,15 @@ package pages
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"dogwallet/internal/infra"
+	"dogwallet/internal/ui/components"
 	"dogwallet/internal/ui/i18n"
 	"dogwallet/internal/ui/theme"
 
-	"github.com/egoist/mygo"
-	"github.com/lobehub/lobe-mygo/components"
+	"github.com/egoist/mygo/ui"
 )
 
 const userPrefsCacheKey = "system:user_preferences"
@@ -19,22 +20,20 @@ type UserPreferences struct {
 	Language        i18n.LangCode `json:"language"`
 	AutoLockMinutes int           `json:"auto_lock_minutes"`
 	HideBalance     bool          `json:"hide_balance"`
+	LastAccountID   string        `json:"last_account_id,omitempty"`
 }
 
 func LoadUserPreferences(cache *infra.CacheDB) UserPreferences {
 	return LoadUserPreferencesWithDefaults(cache, UserPreferences{
-		Theme:           theme.ThemeForestNeon,
+		Theme:           theme.ThemeDarkSlate,
 		Language:        i18n.LangZhCN,
 		AutoLockMinutes: 5,
 	})
 }
 
-// LoadUserPreferencesWithDefaults loads persisted preferences from cache, falling back to defaults for unset values.
 func LoadUserPreferencesWithDefaults(cache *infra.CacheDB, defaults UserPreferences) UserPreferences {
 	prefs := defaults
-	if prefs.Theme == "" {
-		prefs.Theme = theme.ThemeForestNeon
-	}
+	prefs.Theme = theme.Normalize(prefs.Theme)
 	if prefs.Language == "" {
 		prefs.Language = i18n.LangZhCN
 	}
@@ -43,22 +42,21 @@ func LoadUserPreferencesWithDefaults(cache *infra.CacheDB, defaults UserPreferen
 	}
 	if raw, ok := cache.Get(userPrefsCacheKey); ok {
 		_ = json.Unmarshal([]byte(raw), &prefs)
+		prefs.Theme = theme.Normalize(prefs.Theme)
 	}
 	return prefs
 }
 
 func SaveUserPreferences(cache *infra.CacheDB, prefs UserPreferences) {
+	prefs.Theme = theme.Normalize(prefs.Theme)
 	if raw, err := json.Marshal(prefs); err == nil {
 		cache.Set(userPrefsCacheKey, string(raw), 100*365*24*time.Hour)
 	}
 }
 
-func RenderSettingsPage(ctx *mygo.Context, cache *infra.CacheDB, themeMgr *theme.Manager, loc *i18n.Localizer, prefs *UserPreferences, onBack func()) {
+func RenderSettingsPage(ctx *ui.Context, cache *infra.CacheDB, themeMgr *theme.Manager, loc *i18n.Localizer, prefs *UserPreferences, onNavigate func(string)) {
 	components.Container(ctx, func() {
-		components.Row(ctx, func() {
-			components.Button(ctx, "←", onBack)
-			components.Title(ctx, loc.T("nav.settings"))
-		})
+		components.Title(ctx, loc.T("nav.settings"))
 		components.Card(ctx, func() {
 			components.Text(ctx, loc.T("settings.theme"))
 			components.Row(ctx, func() {
@@ -68,7 +66,6 @@ func RenderSettingsPage(ctx *mygo.Context, cache *infra.CacheDB, themeMgr *theme
 						if themeMgr.SetTheme(pal.ID) {
 							prefs.Theme = pal.ID
 							SaveUserPreferences(cache, *prefs)
-							ctx.RequestRender()
 						}
 					})
 				}
@@ -83,11 +80,28 @@ func RenderSettingsPage(ctx *mygo.Context, cache *infra.CacheDB, themeMgr *theme
 						if loc.SetLang(o.Code) {
 							prefs.Language = o.Code
 							SaveUserPreferences(cache, *prefs)
-							ctx.RequestRender()
 						}
 					})
 				}
 			})
 		})
+		components.Card(ctx, func() {
+			components.Text(ctx, loc.T("settings.auto_lock"))
+			for _, mins := range []int{1, 5, 15, 30, 60} {
+				m := mins
+				components.SecondaryButton(ctx, fmtMinutes(m), func() {
+					prefs.AutoLockMinutes = m
+					SaveUserPreferences(cache, *prefs)
+				})
+			}
+		})
+		components.Button(ctx, "切换账户", func() { onNavigate("accounts") })
+		components.Button(ctx, "DApp 连接", func() { onNavigate("wc") })
+		components.Button(ctx, "网络管理", func() { onNavigate("networks") })
+		components.BottomNav(ctx, "settings", onNavigate)
 	})
+}
+
+func fmtMinutes(m int) string {
+	return fmt.Sprintf("%d 分钟", m)
 }

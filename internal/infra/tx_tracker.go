@@ -192,7 +192,7 @@ func interpretSOLSignatureStatus(st *solanarpc.SignatureStatusesResult, createdA
 		return StatusFailed, "SOL 交易执行失败", true
 	}
 	switch st.ConfirmationStatus {
-	case solanarpc.ConfirmationStatusFinalized, solanarpc.ConfirmationStatusConfirmed:
+	case solanarpc.ConfirmationStatusFinalized:
 		return StatusConfirmed, fmt.Sprintf("SOL 交易已确认 (slot #%d)", st.Slot), true
 	default:
 		return "", "", false

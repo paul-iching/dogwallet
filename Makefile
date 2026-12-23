@@ -9,7 +9,14 @@ BUILD_TIME    := $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 LDFLAGS_BASE  := -s -w -X 'main.Version=$(VERSION)' -X 'main.BuildTime=$(BUILD_TIME)'
 LDFLAGS_WIN   := $(LDFLAGS_BASE) -H=windowsgui
 
-.PHONY: all clean dev test build-macos build-windows build-linux checksums
+.PHONY: all clean dev test build-macos build-windows build-linux checksums release-check
+
+release-check:
+	@echo "==> Go toolchain"
+	@go version
+	go test ./...
+	go vet ./...
+	@echo "==> release-check 通过（本地测试/静态检查）。规格中的生产就绪门禁尚未全部落地。"
 
 all: clean build-macos build-windows build-linux checksums
 
